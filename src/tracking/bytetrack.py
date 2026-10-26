@@ -1,7 +1,10 @@
-"""ByteTrack-style IoU tracker — không phụ thuộc ultralytics.
+"""IoU tracker có Kalman filter (hằng vận tốc) — chỉ phụ thuộc numpy.
 
-Gán track_id ổn định cho bbox person theo IoU greedy matching.
+Mỗi track giữ một Kalman filter trên (cx, cy, w, h) + vận tốc. Mỗi frame dự đoán vị trí
+trước rồi mới ghép IoU với detection, nên người đi nhanh hoặc bị che vài frame vẫn giữ id.
+bbox trả ra là bbox của detection (không phải trạng thái đã lọc) để khớp conf theo bbox.
 """
+import numpy as np
 
 
 def iou(a, b):
@@ -17,23 +20,73 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
+def _to_z(box):
+    x1, y1, x2, y2 = box
+    return np.array([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1], dtype=float)
+
+
+def _to_box(z):
+    cx, cy, w, h = z[:4]
+    w, h = max(w, 1e-6), max(h, 1e-6)
+    return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]
+
+
+class KalmanBox:
+    """Kalman hằng vận tốc, trạng thái [cx, cy, w, h, vcx, vcy, vw, vh]; nhiễu tỉ lệ theo chiều cao box."""
+
+    STD_POS = 1.0 / 20
+    STD_VEL = 1.0 / 160
+
+    def __init__(self, box):
+        z = _to_z(box)
+        self.x = np.concatenate([z, np.zeros(4)])
+        h = z[3]
+        std = np.array([2 * self.STD_POS * h] * 4 + [10 * self.STD_VEL * h] * 4)
+        self.P = np.diag(std ** 2)
+        self.F = np.eye(8)
+        self.F[:4, 4:] = np.eye(4)
+        self.H = np.eye(4, 8)
+
+    def predict(self):
+        h = max(self.x[3], 1e-3)
+        std = np.array([self.STD_POS * h] * 4 + [self.STD_VEL * h] * 4)
+        self.x = self.F @ self.x
+        self.P = self.F @ self.P @ self.F.T + np.diag(std ** 2)
+        self.x[2:4] = np.maximum(self.x[2:4], 1e-6)
+
+    def update(self, box):
+        z = _to_z(box)
+        std = np.array([self.STD_POS * max(self.x[3], 1e-3)] * 4)
+        S = self.H @ self.P @ self.H.T + np.diag(std ** 2)
+        K = self.P @ self.H.T @ np.linalg.inv(S)
+        self.x = self.x + K @ (z - self.H @ self.x)
+        self.P = (np.eye(8) - K @ self.H) @ self.P
+
+    def box(self):
+        return _to_box(self.x)
+
+
 class ByteTracker:
     def __init__(self, iou_thresh=0.3, max_lost=30):
         self.iou_thresh = iou_thresh
         self.max_lost = max_lost
         self.next_id = 1
-        self.tracks = {}  # id -> {bbox, lost}
+        self.tracks = {}  # id -> {kf, bbox, lost}
 
     def update(self, detections):
         """detections: list of [x1,y1,x2,y2] (chuẩn hoá 0-1).
         Returns list of dict {track_id, bbox}.
         """
+        for t in self.tracks.values():
+            t["kf"].predict()
+            t["pred"] = t["kf"].box()
+
         used_det = set()
         used_tid = set()
         pairs = []
         for tid, t in self.tracks.items():
             for i, det in enumerate(detections):
-                pairs.append((iou(t["bbox"], det), tid, i))
+                pairs.append((iou(t["pred"], det), tid, i))
         pairs.sort(reverse=True)
 
         assigned = []
@@ -44,7 +97,9 @@ class ByteTracker:
                 continue
             used_tid.add(tid)
             used_det.add(i)
-            self.tracks[tid] = {"bbox": detections[i], "lost": 0}
+            t = self.tracks[tid]
+            t["kf"].update(detections[i])
+            t["bbox"], t["lost"] = detections[i], 0
             assigned.append({"track_id": tid, "bbox": detections[i]})
 
         for tid, t in list(self.tracks.items()):
@@ -58,7 +113,7 @@ class ByteTracker:
                 continue
             tid = self.next_id
             self.next_id += 1
-            self.tracks[tid] = {"bbox": det, "lost": 0}
+            self.tracks[tid] = {"kf": KalmanBox(det), "bbox": det, "lost": 0}
             assigned.append({"track_id": tid, "bbox": det})
 
         return assigned

@@ -59,6 +59,12 @@ reports/*.png
 reports/*.jpg
 reports/*.pdf
 
+# Báo cáo tiến độ, kịch bản, giải thích, hướng dẫn trình bày - KHÔNG PUSH
+reports/bao_cao_tien_do_*.md
+reports/kich_ban_*.md
+reports/giai_thich_*.md
+reports/huong_dan_trinh_bay_*.md
+
 # Giữ lại cấu trúc thư mục
 !data/.gitkeep
 !weights/.gitkeep

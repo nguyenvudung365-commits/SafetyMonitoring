@@ -153,6 +153,35 @@ def test_bytetrack_new_id():
     assert a[0]["track_id"] != b[0]["track_id"]
 
 
+def _walker(x1):
+    return [x1, 0.3, x1 + 0.06, 0.6]
+
+
+def test_tracker_keeps_id_through_occlusion_gap():
+    """Người đi đều 0.03/frame bị che 4 frame: bbox cuối không còn chồng lấn bbox mới
+    (IoU thuần thì mất id), nhưng Kalman đã học vận tốc nên dự đoán đúng chỗ."""
+    tr = ByteTracker(iou_thresh=0.3, max_lost=10)
+    ids = []
+    for f in range(8):
+        ids.append(tr.update([_walker(0.1 + 0.03 * f)])[0]["track_id"])
+    for f in range(8, 12):
+        tr.update([])
+    ids.append(tr.update([_walker(0.1 + 0.03 * 12)])[0]["track_id"])
+    assert set(ids) == {1}
+
+
+def test_tracker_crossing_keeps_both_ids():
+    tr = ByteTracker(iou_thresh=0.3, max_lost=10)
+    for f in range(20):
+        a = _walker(0.10 + 0.02 * f)
+        b = _walker(0.60 - 0.02 * f)
+        out = tr.update([a, b])
+        by_box = {tuple(o["bbox"]): o["track_id"] for o in out}
+        if f == 0:
+            id_a, id_b = by_box[tuple(a)], by_box[tuple(b)]
+    assert by_box[tuple(a)] == id_a and by_box[tuple(b)] == id_b
+
+
 def test_iou():
     assert iou([0,0,1,1],[0,0,1,1]) == 1.0
     assert iou([0,0,1,1],[2,2,3,3]) == 0.0

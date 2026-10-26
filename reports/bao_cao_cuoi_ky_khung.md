@@ -18,12 +18,19 @@ Luật PPE theo conf cao nhất (không phụ thuộc thứ tự); luật máy m
 
 ## 5. Thực nghiệm
 ### 5.1 Hiệu năng (FPS)
-| Cấu hình | GPU | imgsz | FPS | decode+resize ms | inference ms |
-|---|---|---|---|---|---|
-| M1 | | | | | |
-| M1 + Track | | | | | |
+Đo bằng `tools/bench_fps.py` (900 frame, bỏ 30 frame warm-up, imgsz 640, video `yt_ToF4c00sccE.mp4`, laptop Quadro T1000 Max-Q). **TẠM – đo trên Quadro T1000 local; số chính thức đo lại trên Kaggle T4.** Chi tiết từng khâu và commit: `reports/bang_fps_tuan08.md`. Các dòng Kaggle T4: chưa đo.
 
-Lấy từ `run_meta.json` của từng lần chạy (có commit hash).
+| Cấu hình | GPU | FPS | ghi chú |
+|---|---|---|---|
+| M1 | T1000 | 16.9 | infer 49.6 ms/frame là nút thắt |
+| M1 + Track | T1000 | 17.1 | track ~0.3 ms/frame (chênh so với M1 là nhiễu đo) |
+| Full, M2 = heuristic | T1000 | 16.4 | luật + heuristic < 1 ms/frame |
+| Full, M2 = TCN, pose mỗi frame | T1000 | 9.1 | pose YOLOv8m-pose 50.9 ms/frame |
+| Full, M2 = TCN, `--m2-every 2` | T1000 | 11.6 | pose 25.8 ms/frame |
+| 2 luồng (full, heuristic, 2 process) | T1000 | 9.0 + 9.0 (tổng 18.0) | GPU là điểm nghẽn, tổng gần bằng 1 luồng |
+| Mọi cấu hình (M1, Track, Full, TCN, 2 luồng) | Kaggle T4 | chưa đo | chưa đo |
+
+Nhận xét: bản chạy TCN thật CHƯA đạt mục tiêu 15 FPS trên T1000; cần thử `yolov8s-pose`, imgsz nhỏ hơn hoặc chạy trên T4. Số đo một lần trên một clip, chưa lặp lại nhiều lần.
 
 ### 5.2 Đánh giá cấp sự kiện
 Số clip, tổng thời lượng, người gán GT, tolerance. Bảng P / R / FAR/h theo loại (`tools/eval_events.py`).
@@ -39,8 +46,10 @@ Trước/sau khi sửa `ppe_flags` và `machinery_violation`: số sự kiện, 
 
 ## 6. Hạn chế
 - GT do nhóm tự gán, số clip ít.
-- M2 / té ngã (nếu chưa tích hợp), dashboard/WebSocket.
-- Tracker IoU greedy, không Kalman; ID đổi khi người đi chéo.
+- M2 / té ngã: đã tích hợp (`--m2 mock|heuristic|tcn`) nhưng TCN chưa được đánh giá cấp sự kiện trên video công trường (chưa có GT fall); mô hình train trên UR Fall/Le2i (trong nhà), dự kiến lệch miền với camera công trường; ghép pose-track bằng IoU có thể gán nhầm khi người chồng nhau; chưa có file mẫu + output kỳ vọng của Năng để so khớp số học đặc trưng 37 chiều.
+- Dashboard (`/`, WebSocket `/ws/events`) chỉ phát lại video overlay đã ghi bằng `--save-video`, không xem trực tiếp; không có xác thực; Telegram vẫn là mock.
+- Tracker tự viết có Kalman (không phải ByteTrack gốc); ID vẫn có thể đổi khi người đi chéo.
+- Pose chạy trên frame ép vuông sz×sz và video overlay được ghi ở kích thước vuông (không phải kích thước gốc).
 - Resize méo tỉ lệ khung hình (stretch) chưa kiểm so với lúc train; ảnh bị resize vuông còn làm khoảng cách theo trục x/y trong ảnh lệch so với khoảng cách thật, ảnh hưởng luật `machinery`/`zone`.
 - Rủi ro luật loại trừ cabin: người đứng TRƯỚC máy lớn mà bbox nằm >= 80% trong bbox máy (`cabin_overlap`) bị coi là ngồi trong cabin và bị bỏ sót. Có thể quét `--cabin-overlap` bằng `tools/sweep_rules.py`; chưa đo trên clip thật.
 - Lỗi mô hình đã biết: vest phản quang nhạt bị báo `no_vest`.

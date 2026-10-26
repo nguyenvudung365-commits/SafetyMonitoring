@@ -60,10 +60,19 @@ class RuleEngine:
         self.prune_after = self.dedup_frames + self.tracker.max_lost + 1
         self.polygons = [z["polygon"] for z in cfg.get("zones", {}).get("forbidden", [])]
 
-    def step(self, detections, frame_idx, fall_probs=None):
-        """fall_probs: {track_id: P(falling|fallen)} từ M2; None = không chạy M2 (bỏ qua nhánh fall)."""
+    def track(self, detections):
+        """Chỉ chạy tracker trên các detection 'person' -> [{track_id, bbox}].
+        Nếu gọi hàm này thì phải truyền kết quả vào step(tracks=...), không để tracker chạy 2 lần/frame."""
+        persons = [d for d in detections if d["cls"] == CLASS_PERSON]
+        return self.tracker.update([p["bbox"] for p in persons])
+
+    def step(self, detections, frame_idx, fall_probs=None, tracks=None):
+        """fall_probs: {track_id: P(falling|fallen)} từ M2; None = không chạy M2 (bỏ qua nhánh fall).
+        tracks: kết quả của self.track(detections) cùng frame; None = tự gọi tracker (hành vi cũ)."""
         persons, machines, others = split_detections(detections)
-        tracks = self.tracker.update([p["bbox"] for p in persons])
+        if tracks is None:
+            tracks = self.track(detections)
+        # conf_by_box tra theo tuple(bbox): đúng vì tracker trả bbox của detection (không phải bbox Kalman).
         conf_by_box = {tuple(p["bbox"]): p["conf"] for p in persons}
         alerts = []
         seen = set()

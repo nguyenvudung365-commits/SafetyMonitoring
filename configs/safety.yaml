@@ -25,3 +25,17 @@ temporal:
 
 classes:
   names: ["person", "helmet", "no_helmet", "vest", "no_vest", "machinery"]
+
+# Nhánh M2 (té ngã). Chỉ có tác dụng khi chạy stream.py --m2 {mock,heuristic,tcn}; mặc định tắt.
+m2:
+  window_size: 30         # ưu tiên hơn temporal.window_size nếu có
+  every: 1                # chạy pose mỗi K frame (frame lẻ lặp lại pose gần nhất)
+  kp_conf: 0.3            # keypoint conf thấp hơn -> coi là thiếu, nội suy
+  min_valid_ratio: 0.7    # bỏ cửa sổ thiếu > 30% frame
+  pose_match_iou: 0.3     # IoU tối thiểu để ghép pose với track M1
+  heuristic_wh: 1.0       # baseline w/h bbox
+  mock_prob: 0.9          # xác suất giả của --m2 mock
+  tcn:                    # gói bàn giao của Năng (không commit weights); scaler mặc định = scaler.npz cạnh weights
+    weights: "models/m2/best_tcn_m2.pt"
+    scaler: ""
+    config: ""

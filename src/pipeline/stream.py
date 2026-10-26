@@ -65,7 +65,61 @@ def save_evidence(frame, track_id, vtype, frame_idx, dets=None, person_bbox=None
     return str(out)
 
 
+def draw_overlay(frame, dets=None, tracks=None, active=None, fall_probs=None):
+    """Vẽ bbox detection (mảnh), bbox track + ID, và khung đỏ cho track đang có vi phạm active.
+    active: {track_id: "no_vest+fall"}; trả frame mới (không sửa frame gốc)."""
+    vis = frame.copy()
+    h, w = vis.shape[:2]
+    for d in dets or []:
+        x1, y1, x2, y2 = _xyxy(d["bbox"], w, h)
+        c = _COLORS.get(d["cls"], (180, 180, 180))
+        cv2.rectangle(vis, (x1, y1), (x2, y2), c, 1)
+    for tr in tracks or []:
+        tid = tr["track_id"]
+        x1, y1, x2, y2 = _xyxy(tr["bbox"], w, h)
+        label = f"id={tid}"
+        if fall_probs and tid in fall_probs:
+            label += f" fall={fall_probs[tid]:.2f}"
+        bad = (active or {}).get(tid)
+        color = (0, 0, 255) if bad else (80, 200, 80)
+        cv2.rectangle(vis, (x1, y1), (x2, y2), color, 3 if bad else 2)
+        cv2.putText(vis, label if not bad else f"{label} {bad}", (x1, max(14, y1 - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
+    return vis
+
+
+def open_video_writer(path, fps, size):
+    """Ghi mp4 phát được trong trình duyệt (H.264/avc1) nếu OpenCV có codec, không thì mp4v (cần ffmpeg để xem trong web)."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    for tag in ("avc1", "mp4v"):
+        wr = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*tag), fps, size)
+        if wr.isOpened():
+            print(f"save-video: {path} (codec {tag})")
+            return wr
+    return None
+
+
+def build_m2(args, cfg, aspect=1.0):
+    """Dựng M2Runner theo --m2; off -> None. Pose model chỉ nạp khi bộ phân loại cần (tcn)."""
+    if args.m2 == "off":
+        return None
+    from models.fall import load_fall_classifier
+    from pipeline.m2_runner import M2Runner
+    m2c = {"window_size": cfg.get("temporal", {}).get("window_size", 30), **(cfg.get("m2") or {})}
+    if args.m2_every:
+        m2c["every"] = args.m2_every
+    clf = load_fall_classifier(args.m2, args.m2_weights, m2c, device=args.device)
+    pose_fn = None
+    if clf.needs_pose:
+        from models.pose import UltralyticsPose
+        pose_fn = UltralyticsPose(args.pose_model, imgsz=args.imgsz, device=args.device)
+    return M2Runner(clf, m2c, pose_fn, aspect=aspect)
+
+
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", default="0", help="0=webcam hoặc path video")
     ap.add_argument("--config", default="configs/safety.yaml")
@@ -78,6 +132,12 @@ def main():
     ap.add_argument("--device", default="", help="'' = tự chọn (GPU nếu có), 'cpu', '0'...")
     ap.add_argument("--imgsz", type=int, default=640, help="kích thước resize + inference (mặc định 640 khớp train M1)")
     ap.add_argument("--dump-dets", default="", help="ghi detection mỗi frame ra file .jsonl (để tools/sweep_rules.py chạy lại luật, không cần YOLO)")
+    ap.add_argument("--m2", default="off", choices=["off", "mock", "heuristic", "tcn"],
+                    help="nhánh té ngã M2: off (mặc định, hành vi cũ) | mock | heuristic (w/h bbox) | tcn (cần --m2-weights + pose)")
+    ap.add_argument("--m2-weights", default="", help="best_tcn_m2.pt của Năng (cạnh nó cần scaler.npz); mặc định lấy m2.tcn.weights trong YAML")
+    ap.add_argument("--pose-model", default="yolov8m-pose.pt", help="YOLO-pose cho --m2 tcn")
+    ap.add_argument("--m2-every", type=int, default=0, help="chạy pose mỗi K frame (0 = lấy m2.every trong YAML); frame lẻ lặp lại pose gần nhất")
+    ap.add_argument("--save-video", default="", help="ghi video overlay (bbox/ID/vi phạm) ra .mp4 để dashboard phát lại")
     args = ap.parse_args()
     sz = args.imgsz
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
@@ -85,8 +145,10 @@ def main():
     out_dir = Path(args.out_dir)
     db_path = out_dir / "events.db"
     if args.reset_db:
-        if db_path.exists():
-            db_path.unlink()
+        for suffix in ("", "-wal", "-shm"):  # WAL tạo thêm file -wal/-shm
+            f = Path(str(db_path) + suffix)
+            if f.exists():
+                f.unlink()
         for old in (out_dir / "evidence").glob("*.jpg"):
             old.unlink()
     db = EventDB(str(db_path))
@@ -97,11 +159,23 @@ def main():
     if args.mock:
         print("MOCK: 90 frames + RuleEngine + DB + Telegram")
         engine = RuleEngine(cfg, fps=30)
+        if args.m2 == "tcn":
+            print("--mock không có khung hình/pose: dùng --m2 mock hoặc heuristic")
+            db.close()
+            return
+        if args.save_video:
+            print("Lưu ý: --save-video bị bỏ qua ở chế độ --mock")
+        m2 = build_m2(args, cfg)
         person = {"cls": 0, "conf": 0.9, "bbox": [0.4, 0.2, 0.6, 0.8]}
         no_h = {"cls": 2, "conf": 0.9, "bbox": [0.45, 0.21, 0.55, 0.32]}
         for i in range(90):
-            out = engine.step([person, no_h], i)
             frame = np.zeros((640, 640, 3), dtype=np.uint8)
+            if m2 is not None:  # tracker chỉ chạy 1 lần/frame: track() rồi truyền vào step(tracks=...)
+                tracks = engine.track([person, no_h])
+                fall_probs = m2.step(frame, tracks, i, engine.tracker.tracks.keys())
+                out = engine.step([person, no_h], i, fall_probs=fall_probs, tracks=tracks)
+            else:
+                out = engine.step([person, no_h], i)
             for al in out["alerts"]:
                 p = save_evidence(frame, al["track_id"], al["type"], i, [person, no_h], al.get("bbox"), out_dir)
                 db.insert(al["track_id"], al["type"], i, 0.90, p, source="mock", video_time_sec=i / 30)
@@ -112,7 +186,7 @@ def main():
         fps = n / max(1e-6, time.time() - t0)
         print(f"Done {n} frames | FPS={fps:.1f} | new_events={db.count()-n0} | evidence in {out_dir / 'evidence'}")
         write_run_meta(out_dir, mode="mock", config=args.config, cfg=cfg_thresholds, frames=n,
-                       fps=round(fps, 2), new_events=db.count() - n0, imgsz=None)
+                       fps=round(fps, 2), new_events=db.count() - n0, imgsz=None, m2=args.m2)
         db.close()
         return
     src = 0 if args.source == "0" else args.source
@@ -135,6 +209,16 @@ def main():
     if not 1 <= video_fps <= 120:
         video_fps = 30  # webcam/RTSP hay trả 0 -> mặc định 30
     engine = RuleEngine(cfg, fps=video_fps)
+    if args.m2 != "off" and detector is None:
+        print("--m2 cần --detector (M1 cho bbox người); bỏ qua M2")
+        args.m2 = "off"
+    cw, ch = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+    m2 = build_m2(args, cfg, aspect=(cw / ch) if cw and ch else 1.0)
+    writer, active = None, {}  # active: track_id -> (loại vi phạm, frame hết hạn hiển thị)
+    if args.save_video:
+        writer = open_video_writer(args.save_video, video_fps, (sz, sz))
+        if writer is None:
+            print(f"Không mở được VideoWriter cho {args.save_video}")
     print(f"Video FPS={video_fps:.1f} -> cooldown {cfg['temporal']['cooldown_sec']}s = {int(cfg['temporal']['cooldown_sec']*video_fps)} frame")
     dump = None
     if args.dump_dets:
@@ -144,6 +228,7 @@ def main():
                                         "detector": args.detector}}) + "\n")
     n=0
     t_read = t_infer = 0.0
+    fall_probs = None
     try:
         while True:
             t1 = time.time()
@@ -164,18 +249,36 @@ def main():
                         person_conf = max(person_conf, conf)
                 if dump is not None:
                     dump.write(json.dumps({"frame": n, "dets": dets}) + "\n")
-                for al in engine.step(dets, n)["alerts"]:
+                tracks = None
+                if m2 is not None:
+                    tracks = engine.track(dets)
+                    fall_probs = m2.step(frame, tracks, n, engine.tracker.tracks.keys())
+                out = engine.step(dets, n, fall_probs=fall_probs, tracks=tracks)
+                for al in out["alerts"]:
+                    active[al["track_id"]] = (al["type"], n + int(3 * video_fps))
                     p = save_evidence(frame, al["track_id"], al["type"], n, dets, al.get("bbox"), out_dir)
-                    conf = violation_conf(dets, al["type"], al["bbox"], person_conf)
+                    fb = person_conf
+                    if fall_probs and "fall" in al["type"]:
+                        fb = fall_probs.get(al["track_id"], person_conf)
+                    conf = violation_conf(dets, al["type"], al["bbox"], fb)
                     db.insert(al["track_id"], al["type"], n, conf, p, source=str(src), video_time_sec=n / video_fps)
                     tg.send(f"VIOLATION {al['type']} track {al['track_id']} frame {n}", p)
                     print(f"  ALERT {al['type']} track={al['track_id']} frame={n}")
+            if writer is not None:
+                if detector is not None:
+                    active = {k: v for k, v in active.items() if v[1] >= n}
+                    vis = draw_overlay(frame, dets, out["tracks"], {k: v[0] for k, v in active.items()}, fall_probs)
+                else:
+                    vis = frame
+                writer.write(vis)
             n+=1
             if n%30==0:
                 print(f"frame {n}: {frame.shape}")
     finally:
         if dump is not None:
             dump.close()
+        if writer is not None:
+            writer.release()
     cap.release()
     fps = n / max(1e-6, time.time() - t0)
     print(f"Done {n} frames | FPS={fps:.1f} | new_events={db.count()-n0}")
@@ -186,6 +289,9 @@ def main():
         fps=round(fps, 2), new_events=db.count() - n0,
         decode_resize_ms=round(1000 * t_read / n, 2) if n else None,
         inference_ms=round(1000 * t_infer / n, 2) if n else None,
+        m2=args.m2, m2_every=m2.every if m2 else None, save_video=args.save_video or None,
+        pose_ms=round(1000 * m2.pose_s / n, 2) if m2 and n else None,
+        m2_ms=round(1000 * m2.m2_s / n, 2) if m2 and n else None,
     )
     if n:
         print(f"imgsz={sz} | decode+resize={1000*t_read/n:.1f} ms/frame | inference={1000*t_infer/n:.1f} ms/frame")

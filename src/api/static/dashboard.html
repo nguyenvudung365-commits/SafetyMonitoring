@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>SafetyMonitoring - Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f3f4f6; color: #111; }
+  header { background: #1f2937; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; }
+  #conn { font-size: 13px; padding: 2px 8px; border-radius: 10px; background: #6b7280; }
+  #conn.live { background: #16a34a; } #conn.poll { background: #d97706; }
+  main { display: grid; grid-template-columns: 1fr 440px; gap: 12px; padding: 12px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  .card { background: #fff; border-radius: 6px; padding: 10px; box-shadow: 0 1px 2px #0002; }
+  #stats { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .stat { min-width: 110px; padding: 8px 12px; border-radius: 6px; background: #e5e7eb; text-align: center; }
+  .stat b { display: block; font-size: 22px; }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: end; }
+  .filters label { font-size: 12px; display: flex; flex-direction: column; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e5e7eb; padding: 4px 6px; text-align: left; vertical-align: middle; }
+  tr.ev { cursor: pointer; } tr.ev:hover { background: #eef2ff; } tr.new { background: #fef9c3; }
+  img.thumb { width: 96px; height: 54px; object-fit: cover; border-radius: 3px; background: #ddd; }
+  video { width: 100%; background: #000; border-radius: 4px; }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 8px; background: #fee2e2; color: #991b1b; margin-right: 3px; font-size: 12px; }
+  #msg { font-size: 12px; color: #6b7280; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header><h1>SafetyMonitoring - Dashboard giám sát an toàn</h1><span id="conn">đang kết nối...</span></header>
+<main>
+  <section class="card">
+    <div id="stats"></div>
+    <div class="filters">
+      <label>Loại vi phạm
+        <select id="fType"><option value="">tất cả</option><option>no_helmet</option><option>no_vest</option>
+          <option>zone</option><option>machinery</option><option>fall</option></select></label>
+      <label>Nguồn <select id="fSource"><option value="">tất cả</option></select></label>
+      <label>Từ <input type="datetime-local" id="fSince"></label>
+      <label>Đến <input type="datetime-local" id="fUntil"></label>
+      <button id="btnApply">Lọc</button><button id="btnClear">Xoá lọc</button>
+    </div>
+    <table>
+      <thead><tr><th>Ảnh</th><th>Loại</th><th>Track</th><th>Thời điểm video</th><th>Conf</th><th>Nguồn</th><th>Giờ ghi</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="msg"></div>
+  </section>
+  <aside class="card">
+    <h3 style="margin:0 0 6px">Video phát lại (có overlay)</h3>
+    <select id="vSel" style="width:100%;margin-bottom:6px"></select>
+    <video id="player" controls preload="metadata"></video>
+    <div id="vMsg" style="font-size:12px;color:#6b7280;margin-top:4px">Chọn một event để tua tới thời điểm vi phạm. Video do <code>stream.py --save-video</code> ghi vào <code>&lt;out-dir&gt;/videos/</code>.</div>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const MAX_ROWS = 300;
+let lastId = 0, ws = null, pollTimer = null, wsRetry = 0;
+
+function filters() {
+  const f = {};
+  if ($("fType").value) f.vtype = $("fType").value;
+  if ($("fSource").value) f.source = $("fSource").value;
+  if ($("fSince").value) f.since = new Date($("fSince").value).getTime() / 1000;
+  if ($("fUntil").value) f.until = new Date($("fUntil").value).getTime() / 1000;
+  return f;
+}
+function qs(o) { return Object.entries(o).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&"); }
+function matches(e) {  // lọc phía client cho event đến từ WebSocket
+  const f = filters(), types = e.violation_type.split("+");
+  if (f.vtype && !types.includes(f.vtype)) return false;
+  if (f.source && e.source !== f.source) return false;
+  if (f.since && e.timestamp < f.since) return false;
+  if (f.until && e.timestamp > f.until) return false;
+  return true;
+}
+function fmtTime(s) { if (s == null) return "-"; const m = Math.floor(s / 60); return m + ":" + (s % 60).toFixed(1).padStart(4, "0"); }
+function td(text) { const c = document.createElement("td"); c.textContent = text; return c; }
+
+function rowFor(e, isNew) {
+  const tr = document.createElement("tr");
+  tr.className = "ev" + (isNew ? " new" : "");
+  tr.dataset.id = e.id;
+  const ci = document.createElement("td");
+  if (e.image_url) { const im = document.createElement("img"); im.className = "thumb"; im.loading = "lazy"; im.src = e.image_url; im.alt = ""; ci.appendChild(im); }
+  tr.appendChild(ci);
+  const ct = document.createElement("td");
+  e.violation_type.split("+").forEach(t => { const b = document.createElement("span"); b.className = "badge"; b.textContent = t; ct.appendChild(b); });
+  tr.appendChild(ct);
+  tr.appendChild(td(e.track_id));
+  tr.appendChild(td(fmtTime(e.video_time_sec) + " (f" + e.frame_idx + ")"));
+  tr.appendChild(td(e.confidence == null ? "-" : e.confidence.toFixed(2)));
+  tr.appendChild(td(e.source ? e.source.split(/[\\/]/).pop() : "-"));
+  tr.appendChild(td(new Date(e.timestamp * 1000).toLocaleTimeString()));
+  tr.addEventListener("click", () => seekTo(e));
+  return tr;
+}
+
+function seekTo(e) {
+  if (e.video_time_sec == null) { $("vMsg").textContent = "Event này không có thời điểm video."; return; }
+  const stem = e.source ? e.source.split(/[\\/]/).pop().replace(/\.[^.]+$/, "") : "";
+  const opts = [...$("vSel").options].map(o => o.value);
+  const hit = opts.find(v => stem && v.includes(stem));
+  if (!$("vSel").value) { $("vMsg").textContent = "Chưa có video overlay trong <out-dir>/videos/."; return; }
+  if (!hit) { $("vMsg").textContent = "Không tìm thấy video overlay cùng nguồn với event này."; return; }
+  if ($("vSel").value !== hit) { $("vSel").value = hit; loadVideo(e.video_time_sec); }
+  else { $("player").currentTime = Math.max(0, e.video_time_sec - 1); $("player").play().catch(() => {}); }
+}
+function loadVideo(t) {
+  const p = $("player");
+  if (!$("vSel").value) { p.removeAttribute("src"); return; }
+  p.src = "/videos/" + encodeURIComponent($("vSel").value);
+  if (t != null) p.addEventListener("loadedmetadata", () => { p.currentTime = Math.max(0, t - 1); p.play().catch(() => {}); }, { once: true });
+}
+
+async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(url + " -> " + r.status); return r.json(); }
+
+async function refreshStats() {
+  const f = filters(); delete f.vtype;
+  const s = await getJSON("/stats?" + qs(f));
+  const box = $("stats"); box.replaceChildren();
+  const add = (label, n) => { const d = document.createElement("div"); d.className = "stat"; const b = document.createElement("b"); b.textContent = n; d.appendChild(b); d.appendChild(document.createTextNode(label)); box.appendChild(d); };
+  add("tổng event", s.total);
+  ["no_helmet", "no_vest", "zone", "machinery", "fall"].forEach(t => add(t, s.by_type[t] || 0));
+  const sel = $("fSource"), cur = sel.value;
+  sel.replaceChildren(new Option("tất cả", ""));
+  s.sources.forEach(x => sel.appendChild(new Option(x.split(/[\\/]/).pop(), x)));
+  sel.value = cur;
+}
+
+async function loadEvents() {
+  const d = await getJSON("/events?" + qs({ ...filters(), limit: MAX_ROWS }));
+  const body = $("rows"); body.replaceChildren();
+  d.events.forEach(e => body.appendChild(rowFor(e, false)));  // API trả mới nhất trước
+  lastId = Math.max(lastId, ...d.events.map(e => e.id), 0);
+  $("msg").textContent = d.events.length + " event hiển thị / " + d.count + " trong DB";
+}
+function addLive(e) {
+  if (e.id <= lastId) return;
+  lastId = e.id;
+  if (!matches(e)) return;
+  const body = $("rows");
+  body.insertBefore(rowFor(e, true), body.firstChild);
+  while (body.children.length > MAX_ROWS) body.removeChild(body.lastChild);
+  refreshStats().catch(() => {});
+}
+
+function setConn(mode) { const c = $("conn"); c.className = mode; c.textContent = mode === "live" ? "WebSocket: trực tiếp" : mode === "poll" ? "poll /events (WS lỗi)" : "mất kết nối"; }
+function startPoll() {
+  if (pollTimer) return;
+  setConn("poll");
+  pollTimer = setInterval(async () => {
+    try { const d = await getJSON("/events?after_id=" + lastId + "&limit=200"); d.events.forEach(addLive); } catch (_) { setConn("off"); }
+  }, 2000);
+}
+function connectWS() {
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/events?after_id=" + lastId;
+  try { ws = new WebSocket(url); } catch (_) { startPoll(); return; }
+  ws.onopen = () => { wsRetry = 0; if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } setConn("live"); };
+  ws.onmessage = m => { try { addLive(JSON.parse(m.data)); } catch (_) {} };
+  const sock = ws;
+  ws.onclose = ws.onerror = () => {  // onerror thường kéo theo onclose: chỉ xử lý một lần cho mỗi socket
+    if (ws !== sock) return;
+    ws = null; startPoll();
+    if (++wsRetry <= 5) setTimeout(connectWS, 3000 * wsRetry);
+  };
+}
+
+async function loadVideos() {
+  try {
+    const d = await getJSON("/videos");
+    const sel = $("vSel"); sel.replaceChildren();
+    if (!d.videos.length) sel.appendChild(new Option("(chưa có video overlay)", ""));
+    d.videos.forEach(v => sel.appendChild(new Option(v.name, v.name)));
+    sel.onchange = () => loadVideo(null);
+    if (d.videos.length) loadVideo(null);
+  } catch (_) {}
+}
+
+async function applyFilters() { await Promise.all([loadEvents(), refreshStats()]); }
+$("btnApply").onclick = () => applyFilters().catch(e => $("msg").textContent = String(e));
+$("btnClear").onclick = () => { ["fType", "fSource", "fSince", "fUntil"].forEach(i => $(i).value = ""); applyFilters().catch(e => $("msg").textContent = String(e)); };
+
+(async () => {
+  try { await refreshStats(); await loadEvents(); } catch (e) { $("msg").textContent = String(e); }
+  loadVideos();
+  connectWS();
+})();
+</script>
+</body>
+</html>
