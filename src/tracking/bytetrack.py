@@ -89,8 +89,11 @@ class ByteTracker:
             ids = list(self.tracks)
             scores = np.array([[iou(self.tracks[tid]["pred"], det) for det in detections] for tid in ids])
             allowed = scores >= self.iou_thresh
-            # Ưu tiên số ID giữ lại trước, rồi mới tối đa tổng IoU.
-            weights = np.where(allowed, scores + min(scores.shape) + 1, 0.0)
+            # Giảm điểm track mất dấu để IoU nhỉnh hơn một chút không giành bbox đang bám.
+            lost_penalty = np.array([min(self.tracks[tid]["lost"] * 0.04, 0.20) for tid in ids])
+            match_scores = np.maximum(scores - lost_penalty[:, None], 0.0)
+            # Số cặp hợp lệ vẫn được ưu tiên hơn tổng điểm ghép.
+            weights = np.where(allowed, match_scores + min(scores.shape) + 1, 0.0)
             rows, cols = linear_sum_assignment(weights, maximize=True)
             for row, i in zip(rows, cols):
                 if not allowed[row, i]:

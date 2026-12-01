@@ -215,6 +215,27 @@ def test_tracker_does_not_take_other_tracks_only_match():
         }
 
 
+def test_tracker_prefers_recent_id_when_lost_track_has_slightly_better_iou():
+    active = [0.20, 0.2, 0.40, 0.8]
+    lost = [0.24, 0.2, 0.44, 0.8]
+    shared = [0.224, 0.2, 0.424, 0.8]
+    tracker = ByteTracker()
+    tracker.update([active, lost])
+    for _ in range(2):
+        assert tracker.update([active])[0]["track_id"] == 1
+    assert tracker.update([shared])[0]["track_id"] == 1
+
+
+def test_tracker_recovers_lost_id_when_it_is_clearly_the_better_match():
+    active = [0.20, 0.2, 0.40, 0.8]
+    lost = [0.24, 0.2, 0.44, 0.8]
+    tracker = ByteTracker()
+    tracker.update([active, lost])
+    for _ in range(8):
+        assert tracker.update([active])[0]["track_id"] == 1
+    assert tracker.update([lost])[0]["track_id"] == 2
+
+
 def test_iou():
     assert iou([0,0,1,1],[0,0,1,1]) == 1.0
     assert iou([0,0,1,1],[2,2,3,3]) == 0.0
