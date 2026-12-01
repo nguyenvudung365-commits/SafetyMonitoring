@@ -28,8 +28,10 @@ def test_draw_overlay_pure_and_marks_violation():
     assert vis.any()
     # cạnh trái bbox (x=80) có màu đỏ BGR (0,0,255) khi vi phạm
     assert tuple(vis[100, 80]) == (0, 0, 255)
-    ok = draw_overlay(frame, None, tracks, None, None)
-    assert tuple(ok[100, 80]) == (80, 200, 80)
+    neutral = draw_overlay(frame, None, tracks, None, None)
+    assert tuple(neutral[100, 80]) == (190, 190, 190)
+    raw_person = {"cls": 0, "conf": 0.6, "bbox": [0.1, 0.1, 0.3, 0.7]}
+    assert np.array_equal(draw_overlay(frame, [raw_person], tracks), neutral)
     assert np.array_equal(draw_overlay(frame), frame)  # không gì để vẽ
 
 

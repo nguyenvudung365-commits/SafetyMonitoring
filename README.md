@@ -67,11 +67,13 @@ Windows cmd: viết trên 1 dòng (hoặc xuống dòng bằng `^`, không dùng
 | `--telegram-token/--telegram-chat` | rỗng | rỗng = in `[TELEGRAM MOCK]` |
 | `--m2` | `off` | nhánh té ngã: `off` (hành vi cũ) / `mock` / `heuristic` / `tcn` (xem mục 5.1) |
 | `--m2-weights`, `--pose-model`, `--m2-every` | rỗng, `yolov8m-pose.pt`, `0` | cho `--m2 tcn`: `best_tcn_m2.pt`, model pose, chạy pose mỗi K frame (0 = lấy `m2.every` trong YAML) |
-| `--save-video` | rỗng | ghi video overlay (bbox, ID, vi phạm đang active) ra `.mp4` để dashboard phát lại |
+| `--save-video` | rỗng | ghi video overlay (bbox, ID, trạng thái PPE và cảnh báo khác) ra `.mp4` để dashboard phát lại |
 
 Log cuối in `FPS`, `new_events` và thời gian `decode+resize` / `inference` (ms/frame) để biết nút thắt.
 
 Ảnh evidence `logs/evidence/<loại>_<track_id>_<frame>.jpg`: box đỏ dày = người vi phạm, box mỏng + nhãn = mọi detection M1. Cùng ID nhiều vi phạm trong cùng frame được gộp, ví dụ `no_helmet-no_vest_4_000120.jpg`.
+
+Trên video overlay, khung xám chỉ có nghĩa là không có vi phạm đang được hiển thị, không phải xác nhận tuân thủ. Trạng thái PPE đã xác nhận giữ tối đa 1 giây kể từ dấu hiệu vi phạm gần nhất, độc lập với cooldown; cảnh báo ngoài PPE vẫn hiển thị 3 giây khi phát sinh.
 
 ### 5.1 Nhánh M2 (té ngã)
 ```bash
@@ -132,6 +134,7 @@ Xem [reports/huong_dan_kaggle.md](reports/huong_dan_kaggle.md): upload `best.pt`
 - M2 (té ngã): đã nối vào pipeline (`--m2`), chạy được bằng mock/heuristic; TCN của Năng (`best_tcn_m2.pt`) đã nạp được weights qua adapter, chưa kiểm trên Kaggle/video công trường, chưa có số P/R cho fall.
 - Với `--m1-preprocess letterbox`, M1 nhận khung hình gốc và chuẩn hóa bbox theo chiều rộng/cao gốc. Pose M2 và ảnh/video overlay vẫn dùng khung vuông như trước. Chưa chọn làm mặc định vì chưa có nhãn video để so báo sai/bỏ sót.
 - Tracker `src/tracking/bytetrack.py` dùng Kalman và ghép IoU toàn cục: ưu tiên giữ nhiều ID hợp lệ nhất, sau đó mới tối đa tổng IoU. Đây không phải ByteTrack gốc và không nhận diện lại theo ngoại hình; che khuất lâu hoặc bbox trùng vẫn có thể làm đổi ID.
+- Trước khi tracking, lọc bbox `person` có IoU từ 0,60 và một bbox nằm trong bbox kia ít nhất 90%; giữ detection có confidence cao hơn. Hai người chồng gần như hoàn toàn vẫn có thể bị gộp nhầm.
 - Luật `machinery` đã thêm loại trừ cabin (bbox người nằm >= `cabin_overlap` trong bbox máy thì bỏ qua), CHƯA đo lại trên clip thật; người đứng trước máy lớn có thể bị bỏ sót.
 - Khoá cũ `machinery_distance` trong config bị bỏ qua; dùng `machinery_k` (và `cabin_overlap`).
 - Luật `no_helmet`/`machinery` mới chạy ra sự kiện, chưa kiểm chứng đúng ngữ cảnh (clip máy xúc chỉ có người ngồi trong cabin). Clip 1:36 trên laptop: 14 → 11 sự kiện sau khi thêm lọc vùng cấm + gộp sự kiện (xem tay, 1 clip).

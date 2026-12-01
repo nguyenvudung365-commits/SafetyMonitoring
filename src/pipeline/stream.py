@@ -2,7 +2,7 @@
 import argparse, json, sys, time, cv2, yaml, numpy as np
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.postprocess import RuleEngine
+from pipeline.postprocess import PPE_TYPES, RuleEngine
 from models.detect import detect_m1
 from storage.events import EventDB
 from alerts.telegram import TelegramAlerter
@@ -67,11 +67,13 @@ def save_evidence(frame, track_id, vtype, frame_idx, dets=None, person_bbox=None
 
 
 def draw_overlay(frame, dets=None, tracks=None, active=None, fall_probs=None):
-    """Vẽ bbox detection (mảnh), bbox track + ID, và khung đỏ cho track đang có vi phạm active.
+    """Vẽ bbox đồ vật, bbox track + ID; khung xám nghĩa là không có vi phạm đang hiển thị.
     active: {track_id: "no_vest+fall"}; trả frame mới (không sửa frame gốc)."""
     vis = frame.copy()
     h, w = vis.shape[:2]
     for d in dets or []:
+        if d["cls"] == 0:
+            continue  # chỉ vẽ bbox người đã qua tracker để không lẫn với detection bị loại
         x1, y1, x2, y2 = _xyxy(d["bbox"], w, h)
         c = _COLORS.get(d["cls"], (180, 180, 180))
         cv2.rectangle(vis, (x1, y1), (x2, y2), c, 1)
@@ -82,7 +84,7 @@ def draw_overlay(frame, dets=None, tracks=None, active=None, fall_probs=None):
         if fall_probs and tid in fall_probs:
             label += f" fall={fall_probs[tid]:.2f}"
         bad = (active or {}).get(tid)
-        color = (0, 0, 255) if bad else (80, 200, 80)
+        color = (0, 0, 255) if bad else (190, 190, 190)
         cv2.rectangle(vis, (x1, y1), (x2, y2), color, 3 if bad else 2)
         cv2.putText(vis, label if not bad else f"{label} {bad}", (x1, max(14, y1 - 6)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
@@ -220,7 +222,7 @@ def main():
         args.m2 = "off"
     cw, ch = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
     m2 = build_m2(args, cfg, aspect=(cw / ch) if cw and ch else 1.0)
-    writer, active = None, {}  # active: track_id -> (loại vi phạm, frame hết hạn hiển thị)
+    writer, recent_alerts = None, {}  # chỉ dùng thời hạn 3s cho cảnh báo ngoài PPE
     if args.save_video:
         writer = open_video_writer(args.save_video, video_fps, (sz, sz))
         if writer is None:
@@ -260,7 +262,9 @@ def main():
                     square = cv2.resize(frame, (sz, sz))
                 person_conf = max((d["conf"] for d in dets if d["cls"] == 0), default=0.0)
                 for al in out["alerts"]:
-                    active[al["track_id"]] = (al["type"], n + int(3 * video_fps))
+                    other = "+".join(vt for vt in al["type"].split("+") if vt not in PPE_TYPES)
+                    if writer is not None and other:
+                        recent_alerts[al["track_id"]] = (other, n + int(3 * video_fps))
                     p = save_evidence(square, al["track_id"], al["type"], n, dets, al.get("bbox"), out_dir)
                     fb = person_conf
                     if fall_probs and "fall" in al["type"]:
@@ -272,8 +276,11 @@ def main():
                     print(f"  ALERT {al['type']} track={al['track_id']} frame={n}")
             if writer is not None:
                 if detector is not None:
-                    active = {k: v for k, v in active.items() if v[1] >= n}
-                    vis = draw_overlay(square, dets, out["tracks"], {k: v[0] for k, v in active.items()}, fall_probs)
+                    recent_alerts = {k: v for k, v in recent_alerts.items() if v[1] >= n}
+                    labels = {k: v[0] for k, v in recent_alerts.items()}
+                    for tid, ppe in out["active_ppe"].items():
+                        labels[tid] = ppe + ("+" + labels[tid] if tid in labels else "")
+                    vis = draw_overlay(square, dets, out["tracks"], labels, fall_probs)
                 else:
                     vis = square
                 writer.write(vis)

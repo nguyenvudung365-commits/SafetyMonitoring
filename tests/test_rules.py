@@ -254,6 +254,35 @@ def _fall_cfg():
     }
 
 
+def test_tracker_ignores_duplicate_person_box_but_keeps_nearby_person():
+    strongest = {"cls": 0, "conf": 0.85, "bbox": [0.40, 0.20, 0.55, 0.85]}
+    duplicate = {"cls": 0, "conf": 0.6, "bbox": [0.385, 0.20, 0.58, 0.85]}
+    neighbor = {"cls": 0, "conf": 0.82, "bbox": [0.435, 0.20, 0.585, 0.85]}
+    engine = RuleEngine(_fall_cfg())
+    assert engine.track([duplicate, strongest]) == [{"bbox": strongest["bbox"], "track_id": 1}]
+    assert {tuple(t["bbox"]): t["track_id"] for t in engine.track([strongest, neighbor])} == {
+        tuple(strongest["bbox"]): 1, tuple(neighbor["bbox"]): 2,
+    }
+
+
+def test_confirmed_ppe_display_is_independent_of_new_alerts_and_short_dropout():
+    cfg = _fall_cfg()
+    cfg["temporal"]["ppe_frames"] = 2
+    engine = RuleEngine(cfg, fps=10)
+    person = {"cls": 0, "conf": 0.9, "bbox": [0.4, 0.2, 0.6, 0.8]}
+    vest = {"cls": CLASS_NO_VEST, "conf": 0.9, "bbox": [0.42, 0.4, 0.58, 0.55]}
+    assert not engine.step([person, vest], 0)["active_ppe"]
+    assert engine.step([person, vest], 1)["alerts"]
+    for i in range(2, 40):
+        out = engine.step([person, vest], i)
+        assert out["active_ppe"] == {1: "no_vest"}
+        assert not out["alerts"]
+    assert engine.step([person], 40)["active_ppe"] == {1: "no_vest"}
+    for i in range(41, 51):
+        out = engine.step([person], i)
+    assert not out["active_ppe"]
+
+
 def test_ppe_assigns_overlapping_detections_to_only_one_person():
     left = {"cls": 0, "conf": 0.9, "bbox": [0.30, 0.20, 0.60, 0.80]}
     right = {"cls": 0, "conf": 0.9, "bbox": [0.46, 0.20, 0.76, 0.80]}

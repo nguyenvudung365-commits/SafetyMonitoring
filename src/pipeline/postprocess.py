@@ -1,9 +1,12 @@
 """3 nhánh hậu xử lý output M1: PPE, vùng cấm, khoảng cách người–máy."""
 from rules.safety_rules import (
     CLASS_PERSON, CLASS_MACHINERY,
-    assign_ppe, ppe_flags, zone_violation, machinery_violation, load_config,
+    assign_ppe, ppe_flags, zone_violation, machinery_violation, load_config, overlap_ratio,
 )
 from tracking.bytetrack import ByteTracker, iou
+
+
+PPE_TYPES = ("no_helmet", "no_vest")
 
 
 def split_detections(dets):
@@ -50,6 +53,8 @@ class RuleEngine:
         t = cfg["temporal"]
         self.state = SafetyState(cooldown_sec=t["cooldown_sec"], fps=fps)
         self.history = {}  # (track_id, vtype) -> list[bool]
+        self.ppe_last_evidence = {}  # (track_id, vtype) -> frame của dấu hiệu vi phạm đã xác nhận
+        self.ppe_display_gap = max(1, round(fps))  # giữ trạng thái qua tối đa một giây mất dấu PPE
         self.n_ppe = t["ppe_frames"]
         self.n_fall = t["fall_frames"]
         self.fall_conf = cfg["thresholds"]["fall_conf"]
@@ -64,8 +69,17 @@ class RuleEngine:
     def track(self, detections):
         """Chỉ chạy tracker trên các detection 'person' -> [{track_id, bbox}].
         Nếu gọi hàm này thì phải truyền kết quả vào step(tracks=...), không để tracker chạy 2 lần/frame."""
-        persons = [d for d in detections if d["cls"] == CLASS_PERSON]
-        return self.tracker.update([p["bbox"] for p in persons])
+        persons = sorted((d for d in detections if d["cls"] == CLASS_PERSON),
+                         key=lambda d: d["conf"], reverse=True)
+        boxes = []
+        for person in persons:
+            box = person["bbox"]
+            # Cùng người có thể có bbox lồng nhau; không loại hai box chỉ vì đứng sát nhau.
+            if any(iou(box, kept) >= 0.60 and max(overlap_ratio(box, kept), overlap_ratio(kept, box)) >= 0.90
+                   for kept in boxes):
+                continue
+            boxes.append(box)
+        return self.tracker.update(boxes)
 
     def step(self, detections, frame_idx, fall_probs=None, tracks=None):
         """fall_probs: {track_id: P(falling|fallen)} từ M2; None = không chạy M2 (bỏ qua nhánh fall).
@@ -76,6 +90,7 @@ class RuleEngine:
         # conf_by_box tra theo tuple(bbox): đúng vì tracker trả bbox của detection (không phải bbox Kalman).
         conf_by_box = {tuple(p["bbox"]): p["conf"] for p in persons}
         ppe_by_track = assign_ppe(tracks, others, self.cfg["thresholds"]["ppe_conf"])
+        active_ppe = {}
         alerts = []
         seen = set()
         seen_now = {t["track_id"] for t in tracks}
@@ -86,16 +101,27 @@ class RuleEngine:
                 vtypes.append("fall")
             seen.add(tr["track_id"])
             self.last_seen[tr["track_id"]] = frame_idx
-            for vt in ("no_helmet", "no_vest", "zone", "machinery", "fall"):
+            for vt in (*PPE_TYPES, "zone", "machinery", "fall"):
                 if vt == "fall" and fall_probs is None:
                     continue
                 n_conf = self.n_fall if vt == "fall" else self.n_ppe
                 key = (tr["track_id"], vt)
                 hist = self.history.setdefault(key, [])
-                hist.append(vt in vtypes)
+                observed = vt in vtypes
+                hist.append(observed)
                 if len(hist) > n_conf:
                     del hist[:-n_conf]
-                if self.state.confirm(hist, n_conf) and self.state.should_alert(
+                confirmed = self.state.confirm(hist, n_conf)
+                if vt in PPE_TYPES:
+                    last = self.ppe_last_evidence.get(key)
+                    recent = last is not None and frame_idx - last <= self.ppe_display_gap
+                    if confirmed or (observed and recent):
+                        self.ppe_last_evidence[key] = frame_idx
+                    elif not recent:
+                        self.ppe_last_evidence.pop(key, None)
+                    if key in self.ppe_last_evidence:
+                        active_ppe.setdefault(tr["track_id"], []).append(vt)
+                if confirmed and self.state.should_alert(
                     tr["track_id"], vt, frame_idx
                 ):
                     if self._is_duplicate(tr, vt, frame_idx, seen_now):
@@ -113,7 +139,10 @@ class RuleEngine:
             if rec is not None:
                 rec["bbox"], rec["last_seen"] = tr["bbox"], frame_idx
         self._prune(frame_idx)
-        return {"tracks": tracks, "alerts": merge_alerts(alerts), "ppe_by_track": ppe_by_track}
+        return {
+            "tracks": tracks, "alerts": merge_alerts(alerts), "ppe_by_track": ppe_by_track,
+            "active_ppe": {tid: "+".join(types) for tid, types in active_ppe.items()},
+        }
 
     def _prune(self, frame_idx):
         """Xoá history/alerted/cooldown của track không còn xuất hiện, tránh rò bộ nhớ trên luồng dài."""
@@ -125,6 +154,7 @@ class RuleEngine:
             self.alerted.pop(tid, None)
         for key in [k for k in self.history if k[0] in dead]:
             del self.history[key]
+            self.ppe_last_evidence.pop(key, None)
         for key in [k for k in self.state.last_alert if k[0] in dead]:
             del self.state.last_alert[key]
 
