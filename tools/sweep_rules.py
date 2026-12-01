@@ -54,6 +54,7 @@ def build_grid(cfg, args):
         "ppe_frames": _floats(args.ppe_frames, int) or [t["ppe_frames"]],
         "ppe_conf": _floats(args.ppe_conf) or [th["ppe_conf"]],
         "zone_person_conf": _floats(args.zone_person_conf) or [th.get("zone_person_conf", 0.0)],
+        "machinery_conf": _floats(getattr(args, "machinery_conf", "")) or [th.get("machinery_conf", 0.0)],
         "machinery_k": _floats(args.machinery_k) or [th.get("machinery_k", 0.5)],
         "cabin_overlap": _floats(getattr(args, "cabin_overlap", "")) or [th.get("cabin_overlap", 0.8)],
     }
@@ -64,7 +65,7 @@ def build_grid(cfg, args):
 def apply(cfg, ov):
     c = copy.deepcopy(cfg)
     c["temporal"]["ppe_frames"] = ov["ppe_frames"]
-    for k in ("ppe_conf", "zone_person_conf", "machinery_k", "cabin_overlap"):
+    for k in ("ppe_conf", "zone_person_conf", "machinery_conf", "machinery_k", "cabin_overlap"):
         if k in ov:
             c["thresholds"][k] = ov[k]
     return c
@@ -81,6 +82,7 @@ def main():
     ap.add_argument("--ppe-frames", default="")
     ap.add_argument("--ppe-conf", default="")
     ap.add_argument("--zone-person-conf", default="")
+    ap.add_argument("--machinery-conf", default="")
     ap.add_argument("--machinery-k", default="")
     ap.add_argument("--cabin-overlap", default="")
     ap.add_argument("--out-csv", default="")

@@ -2,13 +2,11 @@
 # Mọi ngưỡng đọc từ file này, không hard-code trong .py
 
 zones:
-  # Đa giác vùng cấm trong hệ toạ độ ảnh (0-1 chuẩn hoá)
-  # Ví dụ: khu vực cần cẩu
-  forbidden:
-    - name: "crane_zone"
-      polygon: [[0.55, 0.20], [0.85, 0.20], [0.85, 0.60], [0.55, 0.60]]
+  # Không đánh giá vùng cấm nếu chưa có đa giác đúng góc camera.
+  forbidden: []
 
 thresholds:
+  machinery_conf: 0.50     # ngưỡng thử nghiệm, cần đối chiếu video có nhãn
   machinery_k: 0.5         # ngưỡng máy móc = k * chiều cao bbox người, đo từ chân tới CẠNH bbox máy
   cabin_overlap: 0.8       # bbox người nằm >= 80% trong bbox máy -> coi là ngồi trong cabin, bỏ qua
   ppe_conf: 0.50

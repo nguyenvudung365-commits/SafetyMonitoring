@@ -3,6 +3,7 @@ import argparse, json, sys, time, cv2, yaml, numpy as np
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pipeline.postprocess import RuleEngine
+from models.detect import detect_m1
 from storage.events import EventDB
 from alerts.telegram import TelegramAlerter
 from pipeline.run_meta import write_run_meta
@@ -130,7 +131,9 @@ def main():
     ap.add_argument("--reset-db", action="store_true", help="xóa events.db + ảnh evidence cũ trước khi chạy")
     ap.add_argument("--out-dir", default="logs", help="thư mục ghi events.db + evidence/ (Kaggle: /kaggle/working/logs)")
     ap.add_argument("--device", default="", help="'' = tự chọn (GPU nếu có), 'cpu', '0'...")
-    ap.add_argument("--imgsz", type=int, default=640, help="kích thước resize + inference (mặc định 640 khớp train M1)")
+    ap.add_argument("--imgsz", type=int, default=640, help="kích thước đầu vào YOLO")
+    ap.add_argument("--m1-preprocess", choices=("stretch", "letterbox"), default="stretch",
+                    help="stretch giữ hành vi cũ; letterbox giữ tỉ lệ để chạy đối chứng")
     ap.add_argument("--dump-dets", default="", help="ghi detection mỗi frame ra file .jsonl (để tools/sweep_rules.py chạy lại luật, không cần YOLO)")
     ap.add_argument("--m2", default="off", choices=["off", "mock", "heuristic", "tcn"],
                     help="nhánh té ngã M2: off (mặc định, hành vi cũ) | mock | heuristic (w/h bbox) | tcn (cần --m2-weights + pose)")
@@ -142,6 +145,9 @@ def main():
     sz = args.imgsz
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     print(f"Config: {cfg['thresholds']}")
+    zones = cfg.get("zones", {}).get("forbidden", [])
+    if not zones:
+        print("Zone: not evaluated (no camera polygon configured)")
     out_dir = Path(args.out_dir)
     db_path = out_dir / "events.db"
     if args.reset_db:
@@ -154,7 +160,7 @@ def main():
     db = EventDB(str(db_path))
     n0 = db.count()
     tg = TelegramAlerter(token=args.telegram_token, chat_id=args.telegram_chat)
-    cfg_thresholds = {"thresholds": cfg.get("thresholds"), "temporal": cfg.get("temporal")}
+    cfg_snapshot = {"thresholds": cfg.get("thresholds"), "temporal": cfg.get("temporal"), "zones": {"forbidden": zones}}
     t0, n = time.time(), 0
     if args.mock:
         print("MOCK: 90 frames + RuleEngine + DB + Telegram")
@@ -185,7 +191,7 @@ def main():
             n += 1
         fps = n / max(1e-6, time.time() - t0)
         print(f"Done {n} frames | FPS={fps:.1f} | new_events={db.count()-n0} | evidence in {out_dir / 'evidence'}")
-        write_run_meta(out_dir, mode="mock", config=args.config, cfg=cfg_thresholds, frames=n,
+        write_run_meta(out_dir, mode="mock", config=args.config, cfg=cfg_snapshot, frames=n,
                        fps=round(fps, 2), new_events=db.count() - n0, imgsz=None, m2=args.m2)
         db.close()
         return
@@ -225,38 +231,37 @@ def main():
         Path(args.dump_dets).parent.mkdir(parents=True, exist_ok=True)
         dump = open(args.dump_dets, "w", encoding="utf-8")
         dump.write(json.dumps({"meta": {"source": str(src), "fps": video_fps, "imgsz": sz,
-                                        "detector": args.detector}}) + "\n")
+                                        "detector": args.detector,
+                                        "m1_preprocess": args.m1_preprocess if detector is not None else None}}) + "\n")
     n=0
     t_read = t_infer = 0.0
     fall_probs = None
+    stretch_m1 = detector is not None and args.m1_preprocess == "stretch"
+    needs_square = stretch_m1 or writer is not None or (m2 is not None and m2.pose_fn is not None)
     try:
         while True:
             t1 = time.time()
             ret, frame = cap.read()
             if not ret: break
-            frame = cv2.resize(frame, (sz, sz))
+            square = cv2.resize(frame, (sz, sz)) if needs_square else None
             t_read += time.time() - t1
             if detector is not None:
-                dets, person_conf = [], 0.0
                 t2 = time.time()
-                res = detector(frame, imgsz=sz, device=device, verbose=False)[0]
+                dets = detect_m1(detector, square if stretch_m1 else frame, sz, device)
                 t_infer += time.time() - t2
-                for b in res.boxes:
-                    x1, y1, x2, y2 = (b.xyxy[0] / sz).tolist()
-                    cls, conf = int(b.cls[0]), float(b.conf[0])
-                    dets.append({"cls": cls, "conf": conf, "bbox": [x1, y1, x2, y2]})
-                    if cls == 0:
-                        person_conf = max(person_conf, conf)
                 if dump is not None:
                     dump.write(json.dumps({"frame": n, "dets": dets}) + "\n")
                 tracks = None
                 if m2 is not None:
                     tracks = engine.track(dets)
-                    fall_probs = m2.step(frame, tracks, n, engine.tracker.tracks.keys())
+                    fall_probs = m2.step(square if square is not None else frame, tracks, n, engine.tracker.tracks.keys())
                 out = engine.step(dets, n, fall_probs=fall_probs, tracks=tracks)
+                if out["alerts"] and square is None:
+                    square = cv2.resize(frame, (sz, sz))
+                person_conf = max((d["conf"] for d in dets if d["cls"] == 0), default=0.0)
                 for al in out["alerts"]:
                     active[al["track_id"]] = (al["type"], n + int(3 * video_fps))
-                    p = save_evidence(frame, al["track_id"], al["type"], n, dets, al.get("bbox"), out_dir)
+                    p = save_evidence(square, al["track_id"], al["type"], n, dets, al.get("bbox"), out_dir)
                     fb = person_conf
                     if fall_probs and "fall" in al["type"]:
                         fb = fall_probs.get(al["track_id"], person_conf)
@@ -268,9 +273,9 @@ def main():
             if writer is not None:
                 if detector is not None:
                     active = {k: v for k, v in active.items() if v[1] >= n}
-                    vis = draw_overlay(frame, dets, out["tracks"], {k: v[0] for k, v in active.items()}, fall_probs)
+                    vis = draw_overlay(square, dets, out["tracks"], {k: v[0] for k, v in active.items()}, fall_probs)
                 else:
-                    vis = frame
+                    vis = square
                 writer.write(vis)
             n+=1
             if n%30==0:
@@ -285,7 +290,8 @@ def main():
     print(f"Done {n} frames | FPS={fps:.1f} | new_events={db.count()-n0}")
     write_run_meta(
         out_dir, mode="detector" if detector is not None else "no-detector", source=str(src),
-        detector=args.detector or None, config=args.config, cfg=cfg_thresholds, imgsz=sz,
+        detector=args.detector or None, config=args.config, cfg=cfg_snapshot, imgsz=sz,
+        m1_preprocess=args.m1_preprocess if detector is not None else None,
         device=device if detector is not None else None, video_fps=video_fps, frames=n,
         fps=round(fps, 2), new_events=db.count() - n0,
         decode_resize_ms=round(1000 * t_read / n, 2) if n else None,

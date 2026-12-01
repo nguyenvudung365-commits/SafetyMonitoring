@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from rules.safety_rules import (
-    point_in_polygon, SafetyState, machinery_violation,
+    point_in_polygon, SafetyState, machinery_violation, load_config,
     zone_violation, ppe_flags, bbox_edge_distance, overlap_ratio, CLASS_NO_HELMET, CLASS_HELMET, CLASS_NO_VEST, CLASS_VEST,
 )
 from tracking.bytetrack import ByteTracker, iou
@@ -87,6 +87,25 @@ def test_zone_violation_foot():
     outside=[0.10,0.10,0.20,0.90]
     assert zone_violation(inside, [poly]) is True
     assert zone_violation(outside, [poly]) is False
+
+
+def test_zone_requires_a_camera_config():
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    person = {"cls": 0, "conf": 0.9, "bbox": [0.65, 0.35, 0.75, 0.58]}
+    for name, expected in (("safety.yaml", []), ("safety_demo.yaml", ["zone"])):
+        cfg = load_config(configs / name)
+        engine = RuleEngine(cfg)
+        alerts = [a["type"] for i in range(cfg["temporal"]["ppe_frames"])
+                  for a in engine.step([person], i)["alerts"]]
+        assert alerts == expected, name
+
+
+def test_machinery_conf_filters_weak_detections_at_the_boundary():
+    cfg = {"thresholds": {"ppe_conf": 0.5, "machinery_conf": 0.5}}
+    person = [0.5, 0.5, 0.6, 0.9]
+    near = {"cls": 5, "bbox": [0.52, 0.7, 0.62, 0.85], "conf": 0.49}
+    assert evaluate_person(person, [], [near], [], cfg) == []
+    assert evaluate_person(person, [], [{**near, "conf": 0.5}], [], cfg) == ["machinery"]
 
 
 def test_ppe_no_helmet_in_upper_third():

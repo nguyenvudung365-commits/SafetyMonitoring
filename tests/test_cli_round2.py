@@ -48,6 +48,19 @@ def test_sweep_cabin_overlap_scan_writes_csv(data, enc):
     assert all(int(x["tp"]) + int(x["fp"]) == int(x["events"]) for x in rows)  # events cùng đơn vị với tp/fp
 
 
+def test_sweep_machinery_conf_changes_events(data):
+    out = data / "s.csv"
+    r = _run("sweep_rules.py", ["--dets", data / "d.jsonl", "--gt", data / "gt.csv",
+                                "--config", ROOT / "configs" / "safety.yaml",
+                                "--cabin-overlap", "0.9", "--machinery-conf", "0.9,0.91",
+                                "--out-csv", out], "utf-8")
+    assert r.returncode == 0, r.stderr.decode(errors="replace")
+    with out.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [float(x["machinery_conf"]) for x in rows] == [0.9, 0.91]
+    assert [int(x["fn"]) for x in rows] == [0, 1]
+
+
 @pytest.mark.parametrize("enc", ["cp1252", "cp932"])
 def test_eval_cli_merged_event_non_utf8(data, enc):
     con = sqlite3.connect(data / "e.db")

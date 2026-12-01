@@ -24,8 +24,9 @@ def evaluate_person(person_bbox, others, machines, polygons, cfg, person_conf=1.
     flags = ppe_flags(person_bbox, others, conf_th=th["ppe_conf"])
     # vùng cấm cần person conf cao hơn ngưỡng detect mặc định để loại móc cẩu/vật nhỏ bị nhận nhầm
     in_zone = person_conf >= th.get("zone_person_conf", 0.0) and zone_violation(person_bbox, polygons)
+    machinery_conf = th.get("machinery_conf", 0.0)
     near_m = machinery_violation(
-        person_bbox, [m["bbox"] for m in machines],
+        person_bbox, [m["bbox"] for m in machines if m.get("conf", 0.0) >= machinery_conf],
         k=th.get("machinery_k", 0.5), cabin_overlap=th.get("cabin_overlap", 0.8),
     )
     vtypes = []

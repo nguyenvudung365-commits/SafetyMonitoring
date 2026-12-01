@@ -146,6 +146,7 @@ def load_events_db(db_path, source=None):
 
 
 def main():
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", required=True)
     ap.add_argument("--gt", required=True)

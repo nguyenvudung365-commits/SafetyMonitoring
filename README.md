@@ -19,8 +19,22 @@ python tools/prepare_m1.py \
 
 ## 2. Augmentation thời tiết
 ```bash
-python tools/augment_weather.py --src data/m1/train --out data/m1/train
+python tools/augment_weather.py --images data/m1/train/images --labels data/m1/train/labels --seed 42
 ```
+
+### Train lại và so sánh M1
+
+Cần dataset YOLO 6 lớp đã chia `train`, `val`, `test`, mỗi tập có `images/` và `labels/`, cạnh `data/m1/data.yaml`. Dùng bản dataset đã chuẩn bị sẵn hoặc tạo vào thư mục mới theo mục 1; không chia lại đè lên dataset gốc. Các video công trường chưa gán bbox không thay thế dataset train.
+
+Ví dụ fine-tune thử từ checkpoint cũ (GPU cục bộ, batch nhỏ). Lưu vào run riêng, không ghi đè checkpoint đang dùng:
+
+```bash
+yolo detect train model=results_m1/runs/detect/train-2/weights/best.pt data=data/m1/data.yaml epochs=20 imgsz=640 batch=2 workers=0 device=0 optimizer=AdamW lr0=0.0005 close_mosaic=5 seed=42 project=results_m1 name=m1_candidate
+yolo detect val model=results_m1/runs/detect/train-2/weights/best.pt data=data/m1/data.yaml split=test imgsz=640 batch=2 device=0 project=results_m1 name=eval_baseline
+yolo detect val model=results_m1/m1_candidate/weights/best.pt data=data/m1/data.yaml split=test imgsz=640 batch=2 device=0 project=results_m1 name=eval_candidate
+```
+
+Chỉnh mô hình trên `val`, chỉ dùng `test` đã khóa để so cuối; đối chiếu mAP50–95 và chỉ số từng lớp, nhất là `no_vest`, `no_helmet`, `machinery`. Trên video có nhãn sự kiện, đo thêm Precision/Recall, FAR/h và FPS trước khi thay checkpoint cũ. Nếu bổ sung ảnh từ video, giữ các frame cùng clip/camera trong cùng tập để tránh rò rỉ.
 
 ## 3. Trích keypoint M2
 ```bash
@@ -45,7 +59,8 @@ Windows cmd: viết trên 1 dòng (hoặc xuống dòng bằng `^`, không dùng
 | `--detector` | rỗng | `best.pt` M1; rỗng = không inference |
 | `--mock` | tắt | chạy 90 frame giả, không cần model |
 | `--config` | `configs/safety.yaml` | file ngưỡng/vùng cấm (`configs/safety_demo.yaml` = vùng cấm giả định cho clip demo) |
-| `--imgsz` | `640` | kích thước resize + inference (640 khớp lúc train) |
+| `--imgsz` | `640` | kích thước đích YOLO |
+| `--m1-preprocess` | `stretch` | `stretch`: ép vuông như bản cũ; `letterbox`: giữ tỉ lệ để chạy đối chứng. `tools/bench_fps.py` nhận cùng cờ. |
 | `--device` | rỗng | rỗng = GPU nếu có, `cpu`, `0`... |
 | `--out-dir` | `logs` | nơi ghi `events.db` + `evidence/` |
 | `--reset-db` | tắt | xoá DB **và** ảnh evidence cũ trước khi chạy |
@@ -92,8 +107,8 @@ Nếu pipeline chạy với `--out-dir` khác `logs`, đặt biến môi trườ
 
 ## 7. Tầng luật (`configs/safety.yaml`)
 - **PPE:** mũ xét trong 1/3 trên bbox người, áo xét vùng thân (1/6 → 2/3 chiều cao). Mỗi detection đạt `ppe_conf` (0.50) chỉ gán cho một người: ưu tiên vùng chứa nhiều bbox PPE nhất, rồi xét khoảng cách chuẩn hóa tới tâm vùng. Nếu hai người không phân biệt được thì bỏ qua detection đó. Sau khi ghép, mỗi cặp helmet/no_helmet và vest/no_vest lấy detection conf cao nhất (hòa thì ưu tiên lớp tuân thủ).
-- **Vùng cấm:** điểm chân (giữa cạnh dưới bbox) nằm trong polygon `zones.forbidden`, và person conf ≥ `zone_person_conf` (0.50) để loại móc cẩu/vật nhỏ bị nhận nhầm thành người.
-- **Máy móc:** khoảng cách chân người → **cạnh** bbox máy gần nhất < `machinery_k` × chiều cao bbox người (k=0.5; người xa có ngưỡng nhỏ hơn). Bbox người nằm ≥ `cabin_overlap` (0.8) trong bbox máy bị coi là ngồi trong cabin, bỏ qua.
+- **Vùng cấm:** `configs/safety.yaml` mặc định không đánh giá vùng cấm. Với mỗi góc camera cố định, tạo file YAML riêng, điền polygon `zones.forbidden` theo tọa độ chuẩn hóa 0–1, rồi chọn bằng `--config`. Chỉ báo khi điểm chân nằm trong polygon và person conf ≥ `zone_person_conf` (0.50). `safety_demo.yaml` chỉ là vùng giả định cho clip demo.
+- **Máy móc:** chỉ xét bbox máy có conf ≥ `machinery_conf` (0.50, ngưỡng thử nghiệm). Cảnh báo khi khoảng cách từ chân người tới **cạnh** bbox máy < `machinery_k` × chiều cao bbox người (k=0.5). Bỏ qua máy đang xét nếu bbox người nằm ≥ `cabin_overlap` (0.8) trong bbox máy và chân người không vượt cạnh đáy máy.
 - **Té ngã:** `RuleEngine.step(..., fall_probs={track_id: p})` — báo khi p > `fall_conf` (0.70) đủ `fall_frames` (8) frame. Chưa có M2 thì không truyền `fall_probs`, nhánh này tắt.
 - **Xác nhận + cooldown:** PPE/vùng/máy cần `ppe_frames` (15) frame liên tiếp; cùng (ID, loại) không báo lại trong `cooldown_sec` (60 s). Số frame cooldown tính theo FPS thật của video.
 - **Gộp sự kiện khi tracker đổi ID:** nếu cùng loại vi phạm đã báo cho một track vừa biến mất, cách ≤ `dedup_sec` (3 s) và bbox chồng IoU ≥ `dedup_iou` (0.20) thì không báo lại.
@@ -105,6 +120,8 @@ Nếu pipeline chạy với `--out-dir` khác `logs`, đặt biến môi trườ
 python tools/eval_events.py --db logs_demo/events.db --gt data/gt_events/<clip>.csv --clip <clip> --source <tên video> --fps 30 --n-frames <N>
 python tools/sweep_rules.py --dets logs_demo/dets.jsonl --gt data/gt_events/<clip>.csv --clip <clip> --ppe-frames 5,10,15,25 --ppe-conf 0.3,0.5,0.7 --out-csv logs_demo/sweep.csv --plot logs_demo/recall_far.png
 ```
+Để so sánh riêng ngưỡng máy, thêm `--machinery-conf 0,0.4,0.5,0.6` và giữ các ngưỡng khác cố định; `0` tái hiện cách lọc máy cũ. Nếu chưa bật `zone` cho clip, không dùng lượt chạy đó để đánh giá luật vùng cấm.
+
 Mỗi lần chạy `stream.py` ghi `<out-dir>/run_meta.json` (commit, config, GPU, imgsz, FPS). Bảng `events` có thêm cột `source`, `video_time_sec` (DB cũ tự migrate). Định dạng ground-truth: `data/gt_events/README.md` (chưa có nhãn thật).
 
 ## 9. Chạy trên Kaggle
@@ -113,7 +130,7 @@ Xem [reports/huong_dan_kaggle.md](reports/huong_dan_kaggle.md): upload `best.pt`
 ## Trạng thái
 - M1: train xong, chạy được trong pipeline. Validation: P 0.9051 / R 0.8053 / mAP50 0.8668 / mAP50-95 0.6325.
 - M2 (té ngã): đã nối vào pipeline (`--m2`), chạy được bằng mock/heuristic; TCN của Năng (`best_tcn_m2.pt`) đã nạp được weights qua adapter, chưa kiểm trên Kaggle/video công trường, chưa có số P/R cho fall.
-- Hạn chế: pose chạy trên frame đã ép vuông sz×sz (méo tỉ lệ, chưa kiểm so với lúc train), và video overlay (`--save-video`) được ghi ở kích thước vuông đó, không phải kích thước gốc.
+- Với `--m1-preprocess letterbox`, M1 nhận khung hình gốc và chuẩn hóa bbox theo chiều rộng/cao gốc. Pose M2 và ảnh/video overlay vẫn dùng khung vuông như trước. Chưa chọn làm mặc định vì chưa có nhãn video để so báo sai/bỏ sót.
 - Tracker `src/tracking/bytetrack.py` dùng Kalman và ghép IoU toàn cục: ưu tiên giữ nhiều ID hợp lệ nhất, sau đó mới tối đa tổng IoU. Đây không phải ByteTrack gốc và không nhận diện lại theo ngoại hình; che khuất lâu hoặc bbox trùng vẫn có thể làm đổi ID.
 - Luật `machinery` đã thêm loại trừ cabin (bbox người nằm >= `cabin_overlap` trong bbox máy thì bỏ qua), CHƯA đo lại trên clip thật; người đứng trước máy lớn có thể bị bỏ sót.
 - Khoá cũ `machinery_distance` trong config bị bỏ qua; dùng `machinery_k` (và `cabin_overlap`).

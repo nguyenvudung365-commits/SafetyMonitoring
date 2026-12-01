@@ -97,6 +97,8 @@ def main():
     args = parse_args()
     random.seed(args.seed)
     out = Path(args.out)
+    if any((out / split).exists() for split in ("train", "val", "test")):
+        raise SystemExit(f"{out} đã có dữ liệu chia tập; dùng --out mới để không trộn hai lần chuẩn bị.")
     src_hardhat = Path(args.src_hardhat)
     src_site = Path(args.src_site)
 
@@ -181,9 +183,8 @@ def main():
     # mapping (ghi lại bảng alias đã dùng để tra cứu/audit sau này)
     (out/"mapping.yaml").write_text(yaml.dump({"aliases": ALIASES, "classes": ["person","helmet","no_helmet","vest","no_vest","machinery"]}, allow_unicode=True))
 
-    # data.yaml chuẩn Ultralytics để Hoài trỏ vào khi train YOLOv8 (--data data/m1/data.yaml)
+    # Ultralytics lấy thư mục chứa YAML làm gốc nếu không chỉ định path.
     data_yaml_content = {
-        "path": str(out.resolve()),
         "train": "train/images",
         "val": "val/images",
         "test": "test/images",

@@ -11,6 +11,7 @@ import random
 from pathlib import Path
 import cv2
 import albumentations as A
+import numpy as np
 
 def parse_args():
     ap = argparse.ArgumentParser(description="Tăng cường nhiễu mưa/sương/bụi cho tập train")
@@ -24,10 +25,10 @@ def parse_args():
 def build_transforms():
     """Mỗi bản augment chỉ áp 1 trong 3 hiệu ứng (chọn ngẫu nhiên), tránh chồng quá nhiều làm ảnh mất chi tiết."""
     rain = A.RandomRain(
-        slant_range=(-10, 10), drop_length=15, drop_width=1,
+        slant_lower=-10, slant_upper=10, drop_length=15, drop_width=1,
         drop_color=(200, 200, 200), blur_value=3, brightness_coefficient=0.85, p=1.0,
     )
-    fog = A.RandomFog(fog_coef_range=(0.2, 0.5), alpha_coef=0.08, p=1.0)
+    fog = A.RandomFog(fog_coef_lower=0.2, fog_coef_upper=0.5, alpha_coef=0.08, p=1.0)
     # "bụi mù" mô phỏng bằng RandomShadow + giảm sáng/tương phản nhẹ
     dust = A.Compose([
         A.RandomShadow(shadow_roi=(0, 0.5, 1, 1), p=1.0),  # mặc định 1-2 bóng đổ, đủ dùng
@@ -58,7 +59,8 @@ def main():
             skipped_no_label += 1
             continue
 
-        image = cv2.imread(str(img_path))
+        raw = img_path.read_bytes()
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR) if raw else None
         if image is None:
             skipped_no_label += 1
             continue
@@ -72,8 +74,11 @@ def main():
             out_img = img_dir / f"{new_stem}{img_path.suffix}"
             out_lbl = lbl_dir / f"{new_stem}.txt"
 
-            cv2.imwrite(str(out_img), augmented)
-            out_lbl.write_text(lbl_path.read_text())  # bbox không đổi, copy nguyên nhãn gốc
+            ok, encoded = cv2.imencode(img_path.suffix, augmented)
+            if not ok:
+                raise OSError(f"Không mã hóa được ảnh: {out_img}")
+            out_img.write_bytes(encoded.tobytes())
+            out_lbl.write_bytes(lbl_path.read_bytes())  # bbox không đổi
             created += 1
 
     print(f"Đã tạo {created} ảnh augment mưa/sương/bụi mới")

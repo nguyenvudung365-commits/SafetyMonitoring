@@ -33,15 +33,8 @@ def _resolve_device(device):
 def _make_detect(detector, imgsz, device):
     if detector is None:
         return lambda frame: _MOCK_DETS
-
-    def detect(frame):
-        res = detector(frame, imgsz=imgsz, device=device, verbose=False)[0]
-        dets = []
-        for b in res.boxes:
-            x1, y1, x2, y2 = (b.xyxy[0] / imgsz).tolist()
-            dets.append({"cls": int(b.cls[0]), "conf": float(b.conf[0]), "bbox": [x1, y1, x2, y2]})
-        return dets
-    return detect
+    from models.detect import detect_m1
+    return lambda frame: detect_m1(detector, frame, imgsz, device)
 
 
 def _build_m2(m2, cfg, imgsz, device, m2_weights, pose_model, m2_every, aspect):
@@ -61,7 +54,7 @@ def _build_m2(m2, cfg, imgsz, device, m2_weights, pose_model, m2_every, aspect):
 
 
 def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, device="", m2="off",
-          m2_weights="", pose_model="yolov8m-pose.pt", m2_every=0, barrier=None):
+          m2_weights="", pose_model="yolov8m-pose.pt", m2_every=0, barrier=None, m1_preprocess="stretch"):
     """mode in {m1, m1_track, full}. detector: đường dẫn best.pt | đối tượng YOLO | None (mock, dets giả).
     Trả {mode, frames, fps, decode_ms, infer_ms, track_ms, rules_ms, pose_ms, m2_ms, gpu, commit, ...}.
     FPS = frame đo / tổng thời gian các khâu (không tính nạp model, không tính warm-up)."""
@@ -103,6 +96,8 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
             time.sleep(0.05)
 
     import numpy as np
+    stretch_m1 = not mock and m1_preprocess == "stretch"
+    needs_square = stretch_m1 or (m2r is not None and m2r.pose_fn is not None)
     sums = dict(decode=0.0, infer=0.0, track=0.0, rules=0.0)
     pose0 = m2r.pose_s if m2r else 0.0
     m2_0 = m2r.m2_s if m2r else 0.0
@@ -113,11 +108,11 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
             ok, frame = cap.read()
             if not ok:
                 break
-            frame = cv2.resize(frame, (imgsz, imgsz))
         else:
             frame = np.zeros((imgsz, imgsz, 3), np.uint8)
+        square = cv2.resize(frame, (imgsz, imgsz)) if needs_square else None
         t1 = time.perf_counter()
-        dets = detect(frame)
+        dets = detect(square if stretch_m1 else frame)
         t2 = time.perf_counter()
         tracks = None
         t3 = t2
@@ -128,7 +123,7 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
         fall_probs = None
         if mode == "full":
             if m2r is not None:
-                fall_probs = m2r.step(frame, tracks, i, engine.tracker.tracks.keys())
+                fall_probs = m2r.step(square if square is not None else frame, tracks, i, engine.tracker.tracks.keys())
             t4 = time.perf_counter()
             engine.step(dets, i, fall_probs=fall_probs, tracks=tracks)
         t5 = time.perf_counter()
@@ -196,7 +191,7 @@ def render_md(csv_path, md_path, title="Bảng FPS Tuần 8"):
             r.get("fps_total", ""), _short_commit(r["commit"]), r.get("label", "")))
     if not any("T4" in (r["gpu"] or "") for r in rows):
         lines.append("| (mọi cấu hình) | | Kaggle T4 | | | | chưa đo | | | | | | | | | chưa đo |")
-    lines += ["", "Các cột `decode..m2` tính bằng ms/frame (decode gồm resize về imgsz x imgsz). Dòng mock (gpu `n/a (mock)`) "
+    lines += ["", "Các cột `decode..m2` tính bằng ms/frame (decode gồm resize nếu chạy M1 stretch hoặc pose). Dòng mock (gpu `n/a (mock)`) "
               "chỉ chứng minh script chạy, KHÔNG phải số đo. `m2` = heuristic/mock chỉ tốn vài phần ms; `tcn` có thêm cột pose "
               "(YOLOv8m-pose). Hậu tố `-dirty` ở commit = working tree có thay đổi chưa commit lúc đo.", ""]
     Path(md_path).parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +243,7 @@ def main():
     ap.add_argument("--n-frames", type=int, default=900)
     ap.add_argument("--warmup", type=int, default=30)
     ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--m1-preprocess", choices=("stretch", "letterbox"), default="stretch")
     ap.add_argument("--device", default="")
     ap.add_argument("--m2", default="off", choices=["off", "mock", "heuristic", "tcn"])
     ap.add_argument("--m2-weights", default="")
@@ -271,22 +267,27 @@ def main():
         detector = YOLO(args.detector)
 
     common = dict(n_frames=args.n_frames, warmup=args.warmup, imgsz=args.imgsz, device=args.device, m2=args.m2,
-                  m2_weights=args.m2_weights, pose_model=args.pose_model, m2_every=args.m2_every)
+                  m2_weights=args.m2_weights, pose_model=args.pose_model, m2_every=args.m2_every,
+                  m1_preprocess=args.m1_preprocess)
     if hasattr(args, "child_json"):  # chạy như tiến trình con của --two-streams
         r = bench(args.source, detector, cfg, "full", barrier=args.barrier, **common)
         Path(args.child_json).write_text(json.dumps(r, default=str), encoding="utf-8")
         return
 
+    label = args.label
+    if not args.mock:
+        label = f"{label} M1={args.m1_preprocess}".strip()
     rows = []
     for mode in [m.strip() for m in args.modes.split(",") if m.strip()]:
         r = bench(args.source, detector, cfg, mode, **common)
-        r["label"] = args.label
+        r["label"] = label
         rows.append(r)
         print(f"{mode:9s} frames={r['frames']} FPS={r['fps']} | decode={r['decode_ms']} infer={r['infer_ms']} "
               f"track={r['track_ms']} rules={r['rules_ms']} pose={r['pose_ms']} m2={r['m2_ms']} ms/frame")
     if args.two_streams:
         child_args = ["--detector", args.detector, "--config", args.config, "--n-frames", str(args.n_frames),
-                      "--warmup", str(args.warmup), "--imgsz", str(args.imgsz), "--m2", args.m2,
+                       "--warmup", str(args.warmup), "--imgsz", str(args.imgsz),
+                       "--m1-preprocess", args.m1_preprocess, "--m2", args.m2,
                       "--m2-weights", args.m2_weights, "--pose-model", args.pose_model,
                       "--m2-every", str(args.m2_every)]
         if args.device:
@@ -295,7 +296,7 @@ def main():
             child_args += ["--mock"]
         two = run_two_streams(args, child_args)
         for r in two:
-            r["label"] = (args.label + " " + r["label"]).strip()
+            r["label"] = (label + " " + r["label"]).strip()
             print(f"2 luồng: {r['label']} FPS={r['fps']} (tổng {r['fps_total']})")
         rows += two
     if args.out_csv:

@@ -3,7 +3,10 @@ import csv
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).parent.parent
@@ -57,6 +60,23 @@ def test_bench_function_invalid_mode():
     import bench_fps
     with pytest.raises(ValueError):
         bench_fps.bench(None, None, {}, "bogus")
+
+
+def test_m1_normalizes_boxes_by_original_frame_dimensions():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import bench_fps
+
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    box = SimpleNamespace(xyxy=np.array([[160, 90, 480, 270]]), cls=[2], conf=[0.75])
+    boxes = MagicMock()
+    boxes.__iter__.return_value = iter([box])
+    boxes.data.cpu.return_value.tolist.return_value = [[160, 90, 480, 270, 0.75, 2]]
+    detector = MagicMock(return_value=[SimpleNamespace(boxes=boxes)])
+
+    assert bench_fps._make_detect(detector, 640, "cpu")(frame) == [
+        {"cls": 2, "conf": 0.75, "bbox": [0.25, 0.25, 0.75, 0.75]}
+    ]
+    assert detector.call_args.args[0] is frame
 
 
 def test_bench_two_streams_mock(tmp_path):
