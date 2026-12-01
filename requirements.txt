@@ -4,6 +4,7 @@ requests==2.32.3
 opencv-python==4.12.0.88
 pyyaml==6.0.2
 numpy==2.2.6
+scipy==1.16.2    # ghép track toàn cục
 pytest==9.0.1
 albumentations==1.4.2
 fastapi==0.141.1

@@ -1,7 +1,7 @@
 """3 nhánh hậu xử lý output M1: PPE, vùng cấm, khoảng cách người–máy."""
 from rules.safety_rules import (
     CLASS_PERSON, CLASS_MACHINERY,
-    ppe_flags, zone_violation, machinery_violation, load_config,
+    assign_ppe, ppe_flags, zone_violation, machinery_violation, load_config,
 )
 from tracking.bytetrack import ByteTracker, iou
 
@@ -74,11 +74,12 @@ class RuleEngine:
             tracks = self.track(detections)
         # conf_by_box tra theo tuple(bbox): đúng vì tracker trả bbox của detection (không phải bbox Kalman).
         conf_by_box = {tuple(p["bbox"]): p["conf"] for p in persons}
+        ppe_by_track = assign_ppe(tracks, others, self.cfg["thresholds"]["ppe_conf"])
         alerts = []
         seen = set()
         seen_now = {t["track_id"] for t in tracks}
         for tr in tracks:
-            vtypes = evaluate_person(tr["bbox"], others, machines, self.polygons, self.cfg,
+            vtypes = evaluate_person(tr["bbox"], ppe_by_track.get(tr["track_id"], ()), machines, self.polygons, self.cfg,
                                    person_conf=conf_by_box.get(tuple(tr["bbox"]), 1.0))
             if fall_probs is not None and fall_probs.get(tr["track_id"], 0.0) > self.fall_conf:
                 vtypes.append("fall")
@@ -111,7 +112,7 @@ class RuleEngine:
             if rec is not None:
                 rec["bbox"], rec["last_seen"] = tr["bbox"], frame_idx
         self._prune(frame_idx)
-        return {"tracks": tracks, "alerts": merge_alerts(alerts)}
+        return {"tracks": tracks, "alerts": merge_alerts(alerts), "ppe_by_track": ppe_by_track}
 
     def _prune(self, frame_idx):
         """Xoá history/alerted/cooldown của track không còn xuất hiện, tránh rò bộ nhớ trên luồng dài."""

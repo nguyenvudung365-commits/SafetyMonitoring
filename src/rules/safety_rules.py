@@ -1,4 +1,5 @@
 """Tầng luật an toàn — đọc từ YAML, không phụ thuộc torch/ultralytics."""
+from math import isclose
 from pathlib import Path
 import yaml
 
@@ -70,20 +71,51 @@ def zone_violation(person_bbox, polygons):
     return any(point_in_polygon(foot, poly) for poly in polygons)
 
 
-def _in_upper_third(person_bbox, item_bbox):
-    """PPE gắn người nếu tâm item nằm trong 1/3 trên bbox person."""
-    px1, py1, px2, py2 = person_bbox
-    h = py2 - py1
-    cx, cy = bbox_center(item_bbox)
-    return px1 <= cx <= px2 and py1 <= cy <= py1 + h / 3.0
+_PPE_SLOTS = {
+    CLASS_HELMET: ("helmet", False), CLASS_NO_HELMET: ("helmet", True),
+    CLASS_VEST: ("vest", False), CLASS_NO_VEST: ("vest", True),
+}
 
 
-def _in_torso(person_bbox, item_bbox):
-    """Áo gắn người nếu tâm item nằm trong vùng thân (1/6 → 2/3 chiều cao từ đỉnh bbox person)."""
-    px1, py1, px2, py2 = person_bbox
-    h = py2 - py1
-    cx, cy = bbox_center(item_bbox)
-    return px1 <= cx <= px2 and py1 + h / 6.0 <= cy <= py1 + 2 * h / 3.0
+def _ppe_region(person_bbox, slot):
+    x1, y1, x2, y2 = person_bbox
+    h = y2 - y1
+    if slot == "helmet":
+        return x1, y1, x2, y1 + h / 3.0
+    return x1, y1 + h / 6.0, x2, y1 + 2 * h / 3.0
+
+
+def _contains(box, center):
+    x, y = center
+    return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def assign_ppe(tracks, detections, conf_th):
+    """Mỗi bbox PPE thuộc tối đa một track; bỏ qua nếu hai ứng viên không phân biệt được."""
+    assigned = {}
+    for d in detections:
+        slot = _PPE_SLOTS.get(d["cls"])
+        if slot is None or d.get("conf", 1.0) < conf_th:
+            continue
+        center = bbox_center(d["bbox"])
+        ranked = []
+        for tr in tracks:
+            region = _ppe_region(tr["bbox"], slot[0])
+            w, h = region[2] - region[0], region[3] - region[1]
+            if w <= 0 or h <= 0 or not _contains(region, center):
+                continue
+            cx, cy = bbox_center(region)
+            distance = ((center[0] - cx) / w) ** 2 + ((center[1] - cy) / h) ** 2
+            score = (-overlap_ratio(d["bbox"], region), distance)
+            ranked.append((score, tr["track_id"]))
+        if not ranked:
+            continue
+        ranked.sort()
+        best, owner = ranked[0]
+        if len(ranked) > 1 and all(isclose(a, b, abs_tol=1e-9) for a, b in zip(best, ranked[1][0])):
+            continue
+        assigned.setdefault(owner, []).append(d)
+    return assigned
 
 
 def ppe_flags(person_bbox, detections, conf_th=0.50):
@@ -96,18 +128,12 @@ def ppe_flags(person_bbox, detections, conf_th=0.50):
         conf = d.get("conf", 1.0)
         if conf < conf_th:
             continue
-        cls = d["cls"]
-        if cls in (CLASS_HELMET, CLASS_NO_HELMET):
-            if not _in_upper_third(person_bbox, d["bbox"]):
-                continue
-            pair = "helmet"
-        elif cls in (CLASS_VEST, CLASS_NO_VEST):
-            if not _in_torso(person_bbox, d["bbox"]):
-                continue
-            pair = "vest"
-        else:
+        slot = _PPE_SLOTS.get(d["cls"])
+        if slot is None:
             continue
-        is_viol = cls in (CLASS_NO_HELMET, CLASS_NO_VEST)
+        pair, is_viol = slot
+        if not _contains(_ppe_region(person_bbox, pair), bbox_center(d["bbox"])):
+            continue
         cur = best.get(pair)
         if cur is None or conf > cur[0] or (conf == cur[0] and cur[1] and not is_viol):
             best[pair] = (conf, is_viol)

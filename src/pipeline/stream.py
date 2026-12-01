@@ -23,14 +23,14 @@ def _xyxy(bbox, w, h):
 _VIOLATION_CLS = {"no_helmet": 2, "no_vest": 4, "machinery": 5}
 
 
-def violation_conf(dets, vtype, person_bbox, fallback):
-    """Conf cao nhất của detection đúng lớp vi phạm (tâm nằm trong bbox người; máy thì lấy mọi máy).
+def violation_conf(dets, vtype, person_bbox, fallback, *, owned_ppe=None):
+    """Conf cao nhất của detection đúng lớp vi phạm; PPE chỉ xét detection đã ghép với người nếu có.
     vtype gộp dạng 'no_vest+machinery' -> lấy max qua từng loại."""
     if "+" in vtype:
-        return max(violation_conf(dets, t, person_bbox, fallback) for t in vtype.split("+"))
+        return max(violation_conf(dets, t, person_bbox, fallback, owned_ppe=owned_ppe) for t in vtype.split("+"))
     cls = _VIOLATION_CLS.get(vtype)
     best = None
-    for d in dets:
+    for d in owned_ppe if owned_ppe is not None and cls in (2, 4) else dets:
         if d["cls"] != cls:
             continue
         x1, y1, x2, y2 = d["bbox"]
@@ -260,7 +260,8 @@ def main():
                     fb = person_conf
                     if fall_probs and "fall" in al["type"]:
                         fb = fall_probs.get(al["track_id"], person_conf)
-                    conf = violation_conf(dets, al["type"], al["bbox"], fb)
+                    conf = violation_conf(dets, al["type"], al["bbox"], fb,
+                                          owned_ppe=out["ppe_by_track"].get(al["track_id"], ()))
                     db.insert(al["track_id"], al["type"], n, conf, p, source=str(src), video_time_sec=n / video_fps)
                     tg.send(f"VIOLATION {al['type']} track {al['track_id']} frame {n}", p)
                     print(f"  ALERT {al['type']} track={al['track_id']} frame={n}")

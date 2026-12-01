@@ -182,6 +182,20 @@ def test_tracker_crossing_keeps_both_ids():
     assert by_box[tuple(a)] == id_a and by_box[tuple(b)] == id_b
 
 
+def test_tracker_does_not_take_other_tracks_only_match():
+    a = [0.30, 0.2, 0.50, 0.8]
+    b = [0.44, 0.2, 0.64, 0.8]
+    only_a = [0.23, 0.2, 0.43, 0.8]
+    shared = [0.34, 0.2, 0.54, 0.8]
+    for detections in ([shared, only_a], [only_a, shared]):
+        tracker = ByteTracker(iou_thresh=0.3)
+        tracker.update([a, b])
+        out = tracker.update(detections)
+        assert {tuple(t["bbox"]): t["track_id"] for t in out} == {
+            tuple(only_a): 1, tuple(shared): 2,
+        }
+
+
 def test_iou():
     assert iou([0,0,1,1],[0,0,1,1]) == 1.0
     assert iou([0,0,1,1],[2,2,3,3]) == 0.0
@@ -219,6 +233,42 @@ def _fall_cfg():
         "temporal": {"ppe_frames": 15, "fall_frames": 8, "cooldown_sec": 60, "window_size": 30},
         "zones": {"forbidden": []},
     }
+
+
+def test_ppe_assigns_overlapping_detections_to_only_one_person():
+    left = {"cls": 0, "conf": 0.9, "bbox": [0.30, 0.20, 0.60, 0.80]}
+    right = {"cls": 0, "conf": 0.9, "bbox": [0.46, 0.20, 0.76, 0.80]}
+    helmet = {"cls": CLASS_NO_HELMET, "conf": 0.9, "bbox": [0.48, 0.23, 0.52, 0.31]}
+    vest = {"cls": CLASS_NO_VEST, "conf": 0.9, "bbox": [0.54, 0.40, 0.58, 0.54]}
+    for people in ([left, right], [right, left]):
+        cfg = _fall_cfg()
+        cfg["temporal"]["ppe_frames"] = 2
+        engine = RuleEngine(cfg)
+        for frame_idx in range(2):
+            out = engine.step([*people, helmet, vest], frame_idx)
+        assert {tuple(a["bbox"]): a["type"] for a in out["alerts"]} == {
+            tuple(left["bbox"]): "no_helmet", tuple(right["bbox"]): "no_vest",
+        }
+
+
+def test_ppe_skips_detection_equidistant_to_two_people():
+    dets = [
+        {"cls": 0, "conf": 0.9, "bbox": [0.25, 0.20, 0.625, 0.80]},
+        {"cls": 0, "conf": 0.9, "bbox": [0.375, 0.20, 0.75, 0.80]},
+        {"cls": CLASS_NO_VEST, "conf": 0.9, "bbox": [0.45, 0.40, 0.55, 0.5]},
+    ]
+    cfg = _fall_cfg()
+    cfg["temporal"]["ppe_frames"] = 1
+    assert RuleEngine(cfg).step(dets, 0)["alerts"] == []
+
+
+def test_alert_confidence_uses_only_that_persons_ppe():
+    from pipeline.stream import violation_conf
+
+    person = [0.30, 0.20, 0.60, 0.80]
+    owned = {"cls": CLASS_NO_VEST, "conf": 0.6, "bbox": [0.34, 0.4, 0.46, 0.5]}
+    neighbor = {"cls": CLASS_NO_VEST, "conf": 0.95, "bbox": [0.50, 0.4, 0.60, 0.5]}
+    assert violation_conf([owned, neighbor], "no_vest", person, 0.0, owned_ppe=[owned]) == 0.6
 
 
 def _run_fall(probs_seq):

@@ -1,10 +1,11 @@
-"""IoU tracker có Kalman filter (hằng vận tốc) — chỉ phụ thuộc numpy.
+"""Tracker Kalman (hằng vận tốc) với ghép IoU tối ưu toàn cục.
 
 Mỗi track giữ một Kalman filter trên (cx, cy, w, h) + vận tốc. Mỗi frame dự đoán vị trí
 trước rồi mới ghép IoU với detection, nên người đi nhanh hoặc bị che vài frame vẫn giữ id.
 bbox trả ra là bbox của detection (không phải trạng thái đã lọc) để khớp conf theo bbox.
 """
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 
 def iou(a, b):
@@ -83,24 +84,24 @@ class ByteTracker:
 
         used_det = set()
         used_tid = set()
-        pairs = []
-        for tid, t in self.tracks.items():
-            for i, det in enumerate(detections):
-                pairs.append((iou(t["pred"], det), tid, i))
-        pairs.sort(reverse=True)
-
         assigned = []
-        for score, tid, i in pairs:
-            if score < self.iou_thresh:
-                break
-            if tid in used_tid or i in used_det:
-                continue
-            used_tid.add(tid)
-            used_det.add(i)
-            t = self.tracks[tid]
-            t["kf"].update(detections[i])
-            t["bbox"], t["lost"] = detections[i], 0
-            assigned.append({"track_id": tid, "bbox": detections[i]})
+        if self.tracks and len(detections):
+            ids = list(self.tracks)
+            scores = np.array([[iou(self.tracks[tid]["pred"], det) for det in detections] for tid in ids])
+            allowed = scores >= self.iou_thresh
+            # Ưu tiên số ID giữ lại trước, rồi mới tối đa tổng IoU.
+            weights = np.where(allowed, scores + min(scores.shape) + 1, 0.0)
+            rows, cols = linear_sum_assignment(weights, maximize=True)
+            for row, i in zip(rows, cols):
+                if not allowed[row, i]:
+                    continue
+                tid = ids[row]
+                used_tid.add(tid)
+                used_det.add(i)
+                t = self.tracks[tid]
+                t["kf"].update(detections[i])
+                t["bbox"], t["lost"] = detections[i], 0
+                assigned.append({"track_id": tid, "bbox": detections[i]})
 
         for tid, t in list(self.tracks.items()):
             if tid not in used_tid:
