@@ -114,6 +114,30 @@ def _real_tcn_weights():
     return c if c.is_file() and c.with_name("scaler.npz").is_file() else None
 
 
+def test_tcn_loads_single_conv_weight_norm_checkpoint(tmp_path):
+    torch = pytest.importorskip("torch")
+    weights = tmp_path / "best_tcn_m2.pt"
+    kernel = torch.zeros(1, 37, 1)
+    kernel[0, 34, 0] = 1.0  # Feed only the bbox width/height ratio into the classifier.
+    torch.save({
+        "layers.0.conv.bias": torch.zeros(1),
+        "layers.0.conv.parametrizations.weight.original0": torch.ones(1, 1, 1),
+        "layers.0.conv.parametrizations.weight.original1": kernel,
+        "layers.0.skip.weight": torch.zeros_like(kernel),
+        "layers.0.skip.bias": torch.zeros(1),
+        "fc.weight": torch.tensor([[1.0], [0.0], [0.0]]),
+        "fc.bias": torch.zeros(3),
+    }, weights)
+    np.savez(weights.with_name("scaler.npz"), mu=np.zeros(37), sd=np.ones(37))
+    weights.with_name("m2_config.yaml").write_text(
+        "architecture:\n  channels: [1]\n  kernel_size: 1\n  convs_per_layer: 1\n  weight_norm: true\n",
+        encoding="utf-8",
+    )
+
+    clf = load_fall_classifier("tcn", weights=str(weights), device="cpu")
+    assert clf.predict(*seqs(1.5)) == pytest.approx(2 / (np.exp(1.5) + 2))
+
+
 def test_tcn_real_if_weights_present():
     w = _real_tcn_weights()
     if w is None:

@@ -68,7 +68,7 @@ class TCNFallClassifier(FallClassifier):
                 f"TCN: không thấy file trọng số '{weights_path}'. Đặt m2.tcn.weights trong YAML hoặc --m2-weights "
                 "(file best_tcn_m2.pt của Năng).")
         import torch  # lazy: giữ tầng luật + pytest không cần torch
-        from models.tcn_net import TCN
+        from models.tcn_net import TCN, WeightNormTCN
         wp = Path(weights_path)
         sp = Path(scaler_path) if scaler_path else wp.with_name("scaler.npz")
         if not sp.is_file():
@@ -85,9 +85,11 @@ class TCNFallClassifier(FallClassifier):
         elif dev.isdigit():
             dev = f"cuda:{dev}"
         self.device = torch.device(dev)
-        self.model = TCN(arch["num_inputs"], channels=tuple(arch["channels"]), num_classes=arch["num_classes"],
-                         kernel_size=arch["kernel_size"], dropout=arch["dropout"])
         state = torch.load(str(wp), map_location=self.device, weights_only=True)
+        # Nhận diện bản bàn giao mới kể cả khi không có YAML; checkpoint cũ vẫn dùng TCN hai conv.
+        model_cls = WeightNormTCN if "layers.0.conv.parametrizations.weight.original0" in state else TCN
+        self.model = model_cls(arch["num_inputs"], channels=tuple(arch["channels"]), num_classes=arch["num_classes"],
+                               kernel_size=arch["kernel_size"], dropout=arch["dropout"])
         self.model.load_state_dict(state)
         self.model.to(self.device).eval()
 
