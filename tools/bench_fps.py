@@ -50,7 +50,7 @@ def _build_m2(m2, cfg, imgsz, device, m2_weights, pose_model, m2_every, aspect):
     if clf.needs_pose:
         from models.pose import UltralyticsPose
         pose_fn = UltralyticsPose(pose_model, imgsz=imgsz, device=device)
-    return M2Runner(clf, m2c, pose_fn, aspect=aspect)
+    return M2Runner(clf, m2c, pose_fn, aspect=aspect, fall_conf=cfg["thresholds"]["fall_conf"])
 
 
 def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, device="", m2="off",
@@ -82,7 +82,7 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
     engine = None
     m2r = None
     if mode != "m1":
-        from pipeline.postprocess import RuleEngine
+        from pipeline.postprocess import RuleEngine, add_pose_people
         engine = RuleEngine(cfg, fps=video_fps)
     if mode == "full":
         m2r = _build_m2(m2, cfg, imgsz, device, m2_weights, pose_model, m2_every, (cw / ch) if cw and ch else 1.0)
@@ -97,7 +97,8 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
 
     import numpy as np
     stretch_m1 = not mock and m1_preprocess == "stretch"
-    needs_square = stretch_m1 or (m2r is not None and m2r.pose_fn is not None)
+    pose_person_conf = m2r.pose_person_conf if m2r is not None else 0.0
+    needs_square = stretch_m1 or (m2r is not None and m2r.pose_fn is not None and not pose_person_conf)
     sums = dict(decode=0.0, infer=0.0, track=0.0, rules=0.0)
     pose0 = m2r.pose_s if m2r else 0.0
     m2_0 = m2r.m2_s if m2r else 0.0
@@ -114,6 +115,12 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
         t1 = time.perf_counter()
         dets = detect(square if stretch_m1 else frame)
         t2 = time.perf_counter()
+        poses = None
+        track_start = t2
+        if pose_person_conf:
+            poses = m2r.detect_poses(frame)
+            track_start = time.perf_counter()
+            dets = add_pose_people(dets, poses, pose_person_conf)
         tracks = None
         t3 = t2
         if mode in ("m1_track", "full"):
@@ -123,7 +130,8 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
         fall_probs = None
         if mode == "full":
             if m2r is not None:
-                fall_probs = m2r.step(square if square is not None else frame, tracks, i, engine.tracker.tracks.keys())
+                pose_frame = frame if poses is not None or square is None else square
+                fall_probs = m2r.step(pose_frame, tracks, i, engine.tracker.tracks.keys(), poses=poses)
             t4 = time.perf_counter()
             engine.step(dets, i, fall_probs=fall_probs, tracks=tracks)
         t5 = time.perf_counter()
@@ -133,7 +141,7 @@ def bench(source, detector, cfg, mode, n_frames=900, warmup=30, imgsz=640, devic
         if i >= warmup:
             sums["decode"] += t1 - t0
             sums["infer"] += t2 - t1
-            sums["track"] += t3 - t2
+            sums["track"] += t3 - track_start
             sums["rules"] += t5 - t4
             measured += 1
     if cap is not None:

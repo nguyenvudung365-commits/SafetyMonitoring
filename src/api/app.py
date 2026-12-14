@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from .demo import router as demo_router
 from storage.events import EventDB
 
 LOG_DIR = Path(os.environ.get("SAFETY_LOG_DIR", "logs"))  # khớp --out-dir của stream.py
@@ -16,6 +17,7 @@ VIDEO_EXTS = {".mp4", ".webm", ".m4v", ".mov"}
 WS_POLL_SEC = 0.5
 
 app = FastAPI(title="SafetyMonitoring API")
+app.include_router(demo_router)
 
 
 def get_db():
@@ -117,6 +119,7 @@ def get_video(filename: str):
 
 @app.get("/")
 @app.get("/dashboard")
+@app.get("/demo")
 def dashboard():
     page = STATIC_DIR / "dashboard.html"
     if not page.is_file():

@@ -1,12 +1,13 @@
 """Khung pipeline đọc video — mock + RuleEngine + event log + Telegram + ảnh minh chứng."""
-import argparse, json, sys, time, cv2, yaml, numpy as np
+import argparse, json, os, sys, time, cv2, yaml, numpy as np
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.postprocess import PPE_TYPES, RuleEngine
+from pipeline.postprocess import PPE_TYPES, RuleEngine, add_pose_people
 from models.detect import detect_m1
 from storage.events import EventDB
 from alerts.telegram import TelegramAlerter
 from pipeline.run_meta import write_run_meta
+from tracking.reid import DEFAULT_M3_WEIGHTS, TrackTrackReID
 
 
 _NAMES = {0: "person", 1: "helmet", 2: "no_helmet", 3: "vest", 4: "no_vest", 5: "machinery"}
@@ -116,7 +117,7 @@ def build_m2(args, cfg, aspect=1.0):
     if clf.needs_pose:
         from models.pose import UltralyticsPose
         pose_fn = UltralyticsPose(args.pose_model, imgsz=args.imgsz, device=args.device)
-    return M2Runner(clf, m2c, pose_fn, aspect=aspect)
+    return M2Runner(clf, m2c, pose_fn, aspect=aspect, fall_conf=cfg["thresholds"]["fall_conf"])
 
 
 def main():
@@ -128,8 +129,8 @@ def main():
     ap.add_argument("--config", default="configs/safety.yaml")
     ap.add_argument("--mock", action="store_true", help="chạy mock không cần model")
     ap.add_argument("--detector", default="", help="path best.pt M1 — có thì inference thật, không thì fallback mock loop")
-    ap.add_argument("--telegram-token", default="", help="token bot Telegram (để trống = mock)")
-    ap.add_argument("--telegram-chat", default="", help="chat_id Telegram (để trống = mock)")
+    ap.add_argument("--telegram-token", default="", help="token bot Telegram (ưu tiên dùng biến TELEGRAM_BOT_TOKEN)")
+    ap.add_argument("--telegram-chat", default="", help="chat ID Telegram (hoặc biến TELEGRAM_CHAT_ID)")
     ap.add_argument("--reset-db", action="store_true", help="xóa events.db + ảnh evidence cũ trước khi chạy")
     ap.add_argument("--out-dir", default="logs", help="thư mục ghi events.db + evidence/ (Kaggle: /kaggle/working/logs)")
     ap.add_argument("--device", default="", help="'' = tự chọn (GPU nếu có), 'cpu', '0'...")
@@ -142,14 +143,31 @@ def main():
     ap.add_argument("--m2-weights", default="", help="best_tcn_m2.pt của Năng (cạnh nó cần scaler.npz); mặc định lấy m2.tcn.weights trong YAML")
     ap.add_argument("--pose-model", default="yolov8m-pose.pt", help="YOLO-pose cho --m2 tcn")
     ap.add_argument("--m2-every", type=int, default=0, help="chạy pose mỗi K frame (0 = lấy m2.every trong YAML); frame lẻ lặp lại pose gần nhất")
+    ap.add_argument("--m3", choices=("reid", "off"), default="reid",
+                    help="reid: TrackTrack + M3 khi có detector thật (mặc định); off: tracker cũ")
+    ap.add_argument("--m3-weights", default=DEFAULT_M3_WEIGHTS, help="model ReID .onnx cho M3")
     ap.add_argument("--save-video", default="", help="ghi video overlay (bbox/ID/vi phạm) ra .mp4 để dashboard phát lại")
     args = ap.parse_args()
+    telegram_demo = args.mock or args.m2 == "mock" or not args.detector
+    token = chat_id = ""
+    if not telegram_demo:
+        if args.telegram_token or args.telegram_chat:
+            token, chat_id = args.telegram_token.strip(), args.telegram_chat.strip()
+        else:
+            token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+            chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if bool(token) != bool(chat_id):
+            ap.error("Telegram cần cả TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID, hoặc cả hai cờ Telegram.")
     sz = args.imgsz
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     print(f"Config: {cfg['thresholds']}")
     zones = cfg.get("zones", {}).get("forbidden", [])
     if not zones:
         print("Zone: not evaluated (no camera polygon configured)")
+    m3 = None
+    if not args.mock and args.detector and args.m3 == "reid":
+        m3 = TrackTrackReID(args.m3_weights)
+        print(f"M3: TrackTrack + {args.m3_weights} | device=cpu")
     out_dir = Path(args.out_dir)
     db_path = out_dir / "events.db"
     if args.reset_db:
@@ -161,7 +179,7 @@ def main():
             old.unlink()
     db = EventDB(str(db_path))
     n0 = db.count()
-    tg = TelegramAlerter(token=args.telegram_token, chat_id=args.telegram_chat)
+    tg = TelegramAlerter(token=token, chat_id=chat_id, mock=telegram_demo or not token)
     cfg_snapshot = {"thresholds": cfg.get("thresholds"), "temporal": cfg.get("temporal"), "zones": {"forbidden": zones}}
     t0, n = time.time(), 0
     if args.mock:
@@ -180,7 +198,7 @@ def main():
             frame = np.zeros((640, 640, 3), dtype=np.uint8)
             if m2 is not None:  # tracker chỉ chạy 1 lần/frame: track() rồi truyền vào step(tracks=...)
                 tracks = engine.track([person, no_h])
-                fall_probs = m2.step(frame, tracks, i, engine.tracker.tracks.keys())
+                fall_probs = m2.step(frame, tracks, i, engine.tracker.alive_ids)
                 out = engine.step([person, no_h], i, fall_probs=fall_probs, tracks=tracks)
             else:
                 out = engine.step([person, no_h], i)
@@ -194,7 +212,8 @@ def main():
         fps = n / max(1e-6, time.time() - t0)
         print(f"Done {n} frames | FPS={fps:.1f} | new_events={db.count()-n0} | evidence in {out_dir / 'evidence'}")
         write_run_meta(out_dir, mode="mock", config=args.config, cfg=cfg_snapshot, frames=n,
-                       fps=round(fps, 2), new_events=db.count() - n0, imgsz=None, m2=args.m2)
+                       fps=round(fps, 2), new_events=db.count() - n0, imgsz=None, m2=args.m2, m3="off",
+                       tracker="kalman_iou")
         db.close()
         return
     src = 0 if args.source == "0" else args.source
@@ -216,12 +235,13 @@ def main():
     video_fps = cap.get(cv2.CAP_PROP_FPS) or 0
     if not 1 <= video_fps <= 120:
         video_fps = 30  # webcam/RTSP hay trả 0 -> mặc định 30
-    engine = RuleEngine(cfg, fps=video_fps)
+    engine = RuleEngine(cfg, fps=video_fps, tracker=m3)
     if args.m2 != "off" and detector is None:
         print("--m2 cần --detector (M1 cho bbox người); bỏ qua M2")
         args.m2 = "off"
     cw, ch = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
     m2 = build_m2(args, cfg, aspect=(cw / ch) if cw and ch else 1.0)
+    pose_person_conf = m2.pose_person_conf if m2 is not None and m2.pose_fn is not None else 0.0
     writer, recent_alerts = None, {}  # chỉ dùng thời hạn 3s cho cảnh báo ngoài PPE
     if args.save_video:
         writer = open_video_writer(args.save_video, video_fps, (sz, sz))
@@ -239,7 +259,7 @@ def main():
     t_read = t_infer = 0.0
     fall_probs = None
     stretch_m1 = detector is not None and args.m1_preprocess == "stretch"
-    needs_square = stretch_m1 or writer is not None or (m2 is not None and m2.pose_fn is not None)
+    needs_square = stretch_m1 or writer is not None or (m2 is not None and m2.pose_fn is not None and not pose_person_conf)
     try:
         while True:
             t1 = time.time()
@@ -251,12 +271,17 @@ def main():
                 t2 = time.time()
                 dets = detect_m1(detector, square if stretch_m1 else frame, sz, device)
                 t_infer += time.time() - t2
+                poses = None
+                if pose_person_conf:
+                    poses = m2.detect_poses(frame)
+                    dets = add_pose_people(dets, poses, pose_person_conf)
                 if dump is not None:
                     dump.write(json.dumps({"frame": n, "dets": dets}) + "\n")
-                tracks = None
-                if m2 is not None:
-                    tracks = engine.track(dets)
-                    fall_probs = m2.step(square if square is not None else frame, tracks, n, engine.tracker.tracks.keys())
+                tracks = engine.track(dets, frame)
+                if poses is not None:
+                    fall_probs = m2.step(frame, tracks, n, engine.tracker.alive_ids, poses=poses)
+                elif m2 is not None:
+                    fall_probs = m2.step(square if square is not None else frame, tracks, n, engine.tracker.alive_ids)
                 out = engine.step(dets, n, fall_probs=fall_probs, tracks=tracks)
                 if out["alerts"] and square is None:
                     square = cv2.resize(frame, (sz, sz))
@@ -304,6 +329,9 @@ def main():
         decode_resize_ms=round(1000 * t_read / n, 2) if n else None,
         inference_ms=round(1000 * t_infer / n, 2) if n else None,
         m2=args.m2, m2_every=m2.every if m2 else None, save_video=args.save_video or None,
+        pose_person_conf=pose_person_conf,
+        m3="reid" if m3 is not None else "off", m3_weights=args.m3_weights if m3 is not None else None,
+        tracker="tracktrack" if m3 is not None else "kalman_iou",
         pose_ms=round(1000 * m2.pose_s / n, 2) if m2 and n else None,
         m2_ms=round(1000 * m2.m2_s / n, 2) if m2 and n else None,
     )

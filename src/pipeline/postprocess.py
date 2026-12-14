@@ -9,6 +9,19 @@ from tracking.bytetrack import ByteTracker, iou
 PPE_TYPES = ("no_helmet", "no_vest")
 
 
+def _is_partial_person(part, full):
+    """Bỏ khung thân trên khi M1 cũng thấy người đó với khung cao hơn."""
+    a, b = part["bbox"], full["bbox"]
+    aw, ah = a[2] - a[0], a[3] - a[1]
+    bw, bh = b[2] - b[0], b[3] - b[1]
+    # Hai người sát nhau vẫn được giữ nếu không gần như cùng bề ngang và mép trên.
+    return (0.35 * bh <= ah <= 0.85 * bh
+            and 0.8 * bw <= aw <= 1.15 * bw
+            and abs(a[1] - b[1]) <= 0.10 * bh
+            and overlap_ratio(a, b) >= 0.90
+            and part["conf"] - full["conf"] <= 0.20)
+
+
 def split_detections(dets):
     """dets: list {cls, conf, bbox}."""
     persons, machines, others = [], [], []
@@ -22,7 +35,23 @@ def split_detections(dets):
     return persons, machines, others
 
 
+def add_pose_people(detections, poses, conf):
+    """Bổ sung bbox người từ pose; giữ nguyên các lớp PPE và máy của M1."""
+    combined = list(detections)
+    people = [d["bbox"] for d in detections if d["cls"] == CLASS_PERSON]
+    for pose in sorted((p for p in poses if p["conf"] >= conf), key=lambda p: -p["conf"]):
+        box = pose["bbox"]
+        if any(iou(box, other) >= 0.30
+               or max(overlap_ratio(box, other), overlap_ratio(other, box)) >= 0.75
+               for other in people):
+            continue
+        combined.append({"cls": CLASS_PERSON, "conf": pose["conf"], "bbox": box, "source": "pose"})
+        people.append(box)
+    return combined
+
+
 def evaluate_person(person_bbox, others, machines, polygons, cfg, person_conf=1.0):
+    # Gom các tín hiệu hình học/PPE của một người trong một frame; chưa tạo event ngay.
     th = cfg["thresholds"]
     flags = ppe_flags(person_bbox, others, conf_th=th["ppe_conf"])
     # vùng cấm cần person conf cao hơn ngưỡng detect mặc định để loại móc cẩu/vật nhỏ bị nhận nhầm
@@ -45,9 +74,9 @@ def evaluate_person(person_bbox, others, machines, polygons, cfg, person_conf=1.
 
 
 class RuleEngine:
-    def __init__(self, cfg, fps=30):
+    def __init__(self, cfg, fps=30, tracker=None):
         self.cfg = cfg
-        self.tracker = ByteTracker()
+        self.tracker = ByteTracker() if tracker is None else tracker
         self.state = None
         from rules.safety_rules import SafetyState
         t = cfg["temporal"]
@@ -66,24 +95,27 @@ class RuleEngine:
         self.prune_after = self.dedup_frames + self.tracker.max_lost + 1
         self.polygons = [z["polygon"] for z in cfg.get("zones", {}).get("forbidden", [])]
 
-    def track(self, detections):
+    def track(self, detections, frame=None):
         """Chỉ chạy tracker trên các detection 'person' -> [{track_id, bbox}].
         Nếu gọi hàm này thì phải truyền kết quả vào step(tracks=...), không để tracker chạy 2 lần/frame."""
         persons = sorted((d for d in detections if d["cls"] == CLASS_PERSON),
                          key=lambda d: d["conf"], reverse=True)
-        boxes = []
+        if getattr(self.tracker, "prefer_full_boxes", False):
+            persons = [p for p in persons if not any(_is_partial_person(p, other) for other in persons)]
+        kept = []
         for person in persons:
             box = person["bbox"]
             # Cùng người có thể có bbox lồng nhau; không loại hai box chỉ vì đứng sát nhau.
-            if any(iou(box, kept) >= 0.60 and max(overlap_ratio(box, kept), overlap_ratio(kept, box)) >= 0.90
-                   for kept in boxes):
+            if any(iou(box, other) >= 0.60 and max(overlap_ratio(box, other), overlap_ratio(other, box)) >= 0.90
+                   for other in (p["bbox"] for p in kept)):
                 continue
-            boxes.append(box)
-        return self.tracker.update(boxes)
+            kept.append(person)
+        return self.tracker.update_people(kept, frame)
 
     def step(self, detections, frame_idx, fall_probs=None, tracks=None):
         """fall_probs: {track_id: P(falling|fallen)} từ M2; None = không chạy M2 (bỏ qua nhánh fall).
         tracks: kết quả của self.track(detections) cùng frame; None = tự gọi tracker (hành vi cũ)."""
+        # Mỗi frame: đánh giá thô -> xác nhận liên tiếp -> cooldown -> chống trùng -> gộp event.
         persons, machines, others = split_detections(detections)
         if tracks is None:
             tracks = self.track(detections)
@@ -99,8 +131,11 @@ class RuleEngine:
                                    person_conf=conf_by_box.get(tuple(tr["bbox"]), 1.0))
             if fall_probs is not None and fall_probs.get(tr["track_id"], 0.0) > self.fall_conf:
                 vtypes.append("fall")
-            seen.add(tr["track_id"])
-            self.last_seen[tr["track_id"]] = frame_idx
+            tid = tr["track_id"]
+            if self.last_seen.get(tid) != frame_idx - 1:
+                self.history.pop((tid, "fall"), None)
+            seen.add(tid)
+            self.last_seen[tid] = frame_idx
             for vt in (*PPE_TYPES, "zone", "machinery", "fall"):
                 if vt == "fall" and fall_probs is None:
                     continue
@@ -160,6 +195,7 @@ class RuleEngine:
 
     def _is_duplicate(self, tr, vt, frame_idx, seen_now):
         """Cùng loại vi phạm đã báo cho một track vừa mất id ở gần vị trí này -> cùng một người."""
+        # Tracker có thể đổi ID; bbox gần track vừa mất được coi là cùng người.
         for tid, rec in self.alerted.items():
             if tid == tr["track_id"] or tid in seen_now or vt not in rec["types"]:
                 continue

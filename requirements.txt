@@ -1,5 +1,8 @@
 # Phiên bản đã chạy được (Python 3.12.5, Windows 11, kiểm 18/10/2026). Torch cài riêng theo CUDA của máy.
 ultralytics==8.4.157
+lap==0.5.12             # ghép track TrackTrack
+onnx==1.19.1            # backend model M3 của Ultralytics
+onnxruntime==1.23.2     # chạy M3 ReID trên CPU
 requests==2.32.3
 opencv-python==4.12.0.88
 pyyaml==6.0.2
@@ -12,3 +15,4 @@ uvicorn==0.53.0
 httpx==0.28.1   # TestClient của FastAPI/Starlette cần
 websockets==16.1.1   # WebSocket /ws/events của uvicorn
 matplotlib==3.10.6   # chỉ cho tools/sweep_rules.py --plot
+imageio-ffmpeg==0.6.0   # mã hóa video demo sang H.264 để phát trong trình duyệt

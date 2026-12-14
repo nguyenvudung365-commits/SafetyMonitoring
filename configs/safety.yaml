@@ -31,6 +31,8 @@ m2:
   kp_conf: 0.3            # keypoint conf thấp hơn -> coi là thiếu, nội suy
   min_valid_ratio: 0.7    # bỏ cửa sổ thiếu > 30% frame
   pose_match_iou: 0.3     # IoU tối thiểu để ghép pose với track M1
+  pose_person_conf: 0.50  # khi pose chạy từng frame: bổ sung người M1 bỏ sót từ pose trên ảnh gốc; 0 để tắt
+  fall_motion_drop: 0    # tỉ lệ dịch chuyển xuống so với chiều cao bbox khi đổi tư thế; 0 = tắt lọc chuyển động
   heuristic_wh: 1.0       # baseline w/h bbox
   mock_prob: 0.9          # xác suất giả của --m2 mock
   tcn:                    # gói bàn giao của Năng (không commit weights); scaler mặc định = scaler.npz cạnh weights

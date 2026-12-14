@@ -8,6 +8,10 @@
   body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f3f4f6; color: #111; }
   header { background: #1f2937; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; }
   header h1 { font-size: 18px; margin: 0; }
+  header nav { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header a { color: #fff; font-size: 14px; text-underline-offset: 4px; }
+  header a[aria-current="page"] { color: #f9cb73; }
+  [hidden] { display: none !important; }
   #conn { font-size: 13px; padding: 2px 8px; border-radius: 10px; background: #6b7280; }
   #conn.live { background: #16a34a; } #conn.poll { background: #d97706; }
   main { display: grid; grid-template-columns: 1fr 440px; gap: 12px; padding: 12px; }
@@ -25,11 +29,94 @@
   video { width: 100%; background: #000; border-radius: 4px; }
   .badge { display: inline-block; padding: 1px 6px; border-radius: 8px; background: #fee2e2; color: #991b1b; margin-right: 3px; font-size: 12px; }
   #msg { font-size: 12px; color: #6b7280; margin-top: 6px; }
+  #demo { display: block; max-width: 1180px; margin: auto; padding: clamp(16px, 4vw, 48px); }
+  .demo-intro { background: #142332; color: #fff; padding: clamp(24px, 4vw, 44px); border-radius: 12px; border-top: 4px solid #edba54; }
+  .demo-kicker { margin: 0; color: #f9cb73; font: 700 13px/1.5 Consolas, monospace; letter-spacing: .09em; }
+  .demo-intro h2 { margin: 10px 0; font-size: clamp(28px, 5vw, 50px); line-height: 1.08; }
+  .demo-intro p:last-child { margin: 0; color: #dce5ed; line-height: 1.6; }
+  .demo-grid, #demo-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .demo-grid, #demo-upload { margin: 16px 0; }
+  #demo .card { padding: clamp(16px, 3vw, 24px); border: 1px solid #dce2e8; border-radius: 12px; }
+  #demo h3 { margin: 0 0 14px; font-size: 19px; }
+  .demo-step { color: #865200; font-family: Consolas, monospace; margin-right: 8px; }
+  .demo-file { display: block; box-sizing: border-box; width: 100%; min-width: 0; margin: 8px 0; padding: 12px; border: 1px dashed #94a3b8; border-radius: 6px; }
+  .demo-muted { color: #475569; font-size: 14px; line-height: 1.5; margin: 8px 0 14px; overflow-wrap: anywhere; }
+  .demo-telegram { display: flex; gap: 8px; align-items: center; }
+  .demo-submit, .demo-jump { border: 1px solid transparent; font: inherit; font-weight: 600; border-radius: 6px; padding: 9px 12px; cursor: pointer; }
+  .demo-submit { width: 100%; background: #edba54; color: #142332; }
+  .demo-submit:disabled { background: #e2e8f0; color: #475569; cursor: wait; }
+  .demo-jump { background: #e8eef5; color: #142332; min-height: 36px; }
+  #demo :focus-visible, header a:focus-visible { outline: 3px solid #2570bc; outline-offset: 3px; }
+  #demo-status { margin: 12px 0 0; font-size: 14px; line-height: 1.5; color: #334155; }
+  #demo-status[data-state="failed"] { color: #991b1b; }
+  .demo-empty, .demo-grid video { width: 100%; aspect-ratio: 16 / 9; display: block; max-height: min(58vh, 500px); }
+  .demo-empty { box-sizing: border-box; margin: 0; display: grid; place-items: center; text-align: center; color: #dce5ed; background: #142332; border-radius: 6px; padding: 16px; }
+  #original-download { display: inline-block; color: #1a568e; margin-top: 12px; }
+  #demo-events { padding: 0; list-style: none; margin: 0; }
+  .demo-event { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #dce2e8; }
+  .demo-event img { display: block; width: 104px; height: 68px; object-fit: cover; border-radius: 4px; }
+  .demo-event small { display: block; margin-top: 4px; color: #475569; }
+  @media (max-width: 740px) { .demo-grid, #demo-form { grid-template-columns: 1fr; } }
+  @media (max-width: 440px) {
+    header { align-items: flex-start; flex-direction: column; gap: 8px; }
+    .demo-event { grid-template-columns: 80px minmax(0, 1fr); }
+    .demo-event img { width: 80px; }
+    .demo-jump { grid-column: 2; justify-self: start; }
+  }
 </style>
 </head>
 <body>
-<header><h1>SafetyMonitoring - Dashboard giám sát an toàn</h1><span id="conn">đang kết nối...</span></header>
-<main>
+<header>
+  <h1>SafetyMonitoring · Giám sát an toàn</h1>
+  <nav aria-label="Điều hướng">
+    <a id="demo-nav" href="/demo">Phân tích video</a>
+    <a id="history-nav" href="/dashboard">Nhật ký</a>
+    <span id="conn" hidden>đang kết nối...</span>
+  </nav>
+</header>
+<main id="demo" hidden>
+  <section class="demo-intro" aria-labelledby="demo-title">
+    <p class="demo-kicker">DEMO ĐỒ ÁN · NHÓM 9</p>
+    <h2 id="demo-title">Phân tích an toàn từ video</h2>
+    <p>Kiểm tra mũ và áo phản quang, phát hiện té ngã và theo dõi ID người qua từng khung hình.</p>
+  </section>
+  <section class="card" id="demo-upload" aria-labelledby="upload-title">
+    <h3 id="upload-title"><span class="demo-step" aria-hidden="true">01</span>Tải video lên</h3>
+    <form id="demo-form">
+      <div>
+        <label for="demo-file">Video cần phân tích</label>
+        <input class="demo-file" id="demo-file" type="file" accept=".mp4,.mov,.m4v,.webm,.avi" aria-describedby="demo-formats" required>
+        <p class="demo-muted" id="demo-formats">MP4, MOV, M4V, WebM, AVI · tối đa 128 MB</p>
+      </div>
+      <div>
+        <label class="demo-telegram"><input id="demo-telegram" type="checkbox" aria-describedby="demo-telegram-note" disabled> Gửi tin nhắn và ảnh qua Telegram</label>
+        <p class="demo-muted" id="demo-telegram-note">Đang kiểm tra cấu hình Telegram…</p>
+        <button class="demo-submit" id="demo-submit" type="submit">Phân tích video</button>
+      </div>
+    </form>
+    <p id="demo-status" role="status">Chọn một video để bắt đầu.</p>
+  </section>
+  <div class="demo-grid">
+    <section class="card" aria-labelledby="original-title">
+      <h3 id="original-title"><span class="demo-step" aria-hidden="true">02</span>Video gốc</h3>
+      <p class="demo-empty" id="original-empty">Chọn một tệp để xem video gốc.</p>
+      <video id="original-player" aria-label="Video gốc" controls playsinline preload="metadata" hidden></video>
+      <a id="original-download" download hidden>Tải video gốc</a>
+    </section>
+    <section class="card" aria-labelledby="playback-title">
+      <h3 id="playback-title"><span class="demo-step" aria-hidden="true">03</span>Video đã phân tích</h3>
+      <p class="demo-empty" id="demo-empty">Video có khung nhận diện và cảnh báo sẽ xuất hiện tại đây.</p>
+      <video id="demo-player" aria-label="Video sau phân tích" controls playsinline preload="metadata" hidden></video>
+      <p class="demo-muted" id="demo-summary" hidden></p>
+    </section>
+  </div>
+  <section class="card" id="demo-timeline" aria-labelledby="timeline-title" hidden>
+    <h3 id="timeline-title"><span class="demo-step" aria-hidden="true">04</span>Cảnh báo và ảnh minh chứng</h3>
+    <p class="demo-muted" id="demo-events-note"></p>
+    <ol id="demo-events"></ol>
+  </section>
+</main>
+<main id="history" hidden>
   <section class="card">
     <div id="stats"></div>
     <div class="filters">
@@ -116,7 +203,16 @@ function loadVideo(t) {
   if (t != null) p.addEventListener("loadedmetadata", () => { p.currentTime = Math.max(0, t - 1); p.play().catch(() => {}); }, { once: true });
 }
 
-async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(url + " -> " + r.status); return r.json(); }
+async function getJSON(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const error = new Error(typeof body?.detail === "string" ? body.detail : `${response.status} · Không thể tải dữ liệu.`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
 
 async function refreshStats() {
   const f = filters(); delete f.vtype;
@@ -184,11 +280,229 @@ async function applyFilters() { await Promise.all([loadEvents(), refreshStats()]
 $("btnApply").onclick = () => applyFilters().catch(e => $("msg").textContent = String(e));
 $("btnClear").onclick = () => { ["fType", "fSource", "fSince", "fUntil"].forEach(i => $(i).value = ""); applyFilters().catch(e => $("msg").textContent = String(e)); };
 
-(async () => {
+const eventNames = {
+  fall: "Té ngã", no_helmet: "Thiếu mũ bảo hộ", no_vest: "Thiếu áo phản quang",
+  machinery: "Đi gần máy móc", zone: "Vào vùng cấm",
+};
+const demoPlayer = $("demo-player");
+const originalPlayer = $("original-player");
+const jobStorageKey = "safety-demo-job";
+let originalBlob, originalUrl, previewRequested = false;
+
+function demoStatus(text, state = "") {
+  const status = $("demo-status");
+  if (status.textContent !== text) status.textContent = text;
+  status.dataset.state = state;
+}
+
+function setDemoBusy(busy) {
+  $("demo-submit").disabled = busy;
+  $("demo-file").disabled = busy;
+}
+
+function clearResult() {
+  demoPlayer.removeAttribute("src");
+  demoPlayer.load();
+  demoPlayer.hidden = $("demo-summary").hidden = $("demo-timeline").hidden = true;
+  $("demo-empty").hidden = false;
+}
+
+function showOriginal(url, placeholder = "Chọn một tệp để xem video gốc.") {
+  originalPlayer.hidden = !url;
+  $("original-empty").hidden = !!url;
+  if (url) {
+    originalPlayer.src = url;
+  } else {
+    originalPlayer.removeAttribute("src");
+    originalPlayer.load();
+    $("original-empty").textContent = placeholder;
+  }
+}
+
+async function showCompatibleOriginal() {
+  if (!originalUrl) {
+    showOriginal(null, "Trình duyệt cần bản xem tương thích. Bấm Phân tích video để tải lên.");
+    return;
+  }
+  if (previewRequested) {
+    showOriginal(null, "Trình duyệt không phát được video này. Bạn có thể tải tệp gốc.");
+    return;
+  }
+  const source = originalUrl;
+  previewRequested = true;
+  showOriginal(null, "Đang chuẩn bị bản xem video gốc…");
+  try {
+    const { preview_url } = await getJSON(`${source}-preview`, { method: "POST" });
+    if (originalUrl === source) showOriginal(preview_url);
+  } catch (error) {
+    if (originalUrl === source) showOriginal(null, `${error.message} Bạn vẫn có thể tải tệp gốc.`);
+  }
+}
+
+function useUploadedOriginal(url, name) {
+  if (originalUrl === url) return;
+  originalUrl = url;
+  const link = $("original-download");
+  link.hidden = !url;
+  if (url) {
+    link.href = url;
+    link.download = name;
+    if (!originalBlob) showOriginal(url);
+    else if (originalPlayer.hidden) showCompatibleOriginal();
+  } else if (!originalBlob) {
+    showOriginal(null, "Lượt phân tích này chưa lưu video gốc. Hãy chọn lại tệp nếu muốn đối chiếu.");
+  }
+}
+
+function renderDemo(result) {
+  const rows = $("demo-events");
+  rows.replaceChildren();
+  demoPlayer.src = result.video_url;
+  demoPlayer.hidden = false;
+  $("demo-empty").hidden = true;
+  $("demo-summary").hidden = false;
+  const number = new Intl.NumberFormat("vi-VN");
+  const telegram = result.telegram
+    ? `Telegram: ${number.format(result.event_count - result.telegram_failures)}/${number.format(result.event_count)} cảnh báo gửi đủ tin và ảnh.`
+    : "Telegram: không gửi.";
+  const time = result.processing_seconds == null ? "" : ` · ${number.format(result.processing_seconds)} giây xử lý`;
+  $("demo-summary").textContent = `${number.format(result.frames)} khung hình${time} · Cấu hình ${result.profile} · ${telegram}`;
+  $("demo-timeline").hidden = false;
+  const count = result.event_count;
+  $("demo-events-note").textContent = count === 0 ? "Không phát sinh cảnh báo trong video này."
+    : `${number.format(count)} cảnh báo${count > result.events.length ? ` · hiện ${result.events.length} cảnh báo đầu` : ""}. Bấm mốc thời gian để tua đến cảnh báo.`;
+  for (const event of result.events) {
+    const row = document.createElement("li");
+    row.className = "demo-event";
+    const evidence = document.createElement(event.image_url ? "a" : "span");
+    if (event.image_url) {
+      evidence.href = event.image_url;
+      evidence.target = "_blank";
+      evidence.rel = "noopener";
+      const image = document.createElement("img");
+      image.src = event.image_url;
+      image.alt = `Mở ảnh minh chứng tại khung hình ${event.frame}`;
+      image.loading = "lazy";
+      evidence.append(image);
+    }
+    const description = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = event.type.split("+").map(type => eventNames[type] ?? type).join(" · ");
+    const detail = document.createElement("small");
+    detail.textContent = `ID ${event.track_id} · Khung hình ${event.frame}`;
+    description.append(title, detail);
+    row.append(evidence, description);
+    if (event.time != null) {
+      const jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = "demo-jump";
+      jump.textContent = fmtTime(event.time);
+      jump.setAttribute("aria-label", `Tua tới ${title.textContent}, ${event.time.toFixed(1)} giây`);
+      jump.onclick = () => {
+        demoPlayer.currentTime = event.time;
+        if (!originalPlayer.hidden && originalPlayer.readyState) originalPlayer.currentTime = event.time;
+        demoPlayer.focus();
+      };
+      row.append(jump);
+    }
+    rows.append(row);
+  }
+}
+
+async function pollDemo(job) {
+  setDemoBusy(true);
+  try {
+    const result = await getJSON(job.status_url, { cache: "no-store" });
+    useUploadedOriginal(result.original_url ?? null, job.name);
+    if (result.state === "running") {
+      let progress = "Đang nạp mô hình và mở video…";
+      if (result.preparing_result) progress = "Đã suy luận xong; đang chuẩn bị kết quả phát lại…";
+      else if (result.processed_frames) progress = `Đã xử lý ${result.processed_frames} khung hình.`;
+      demoStatus(`${job.name} · ${progress}`);
+      setTimeout(() => pollDemo(job), 1500);
+      return;
+    }
+    setDemoBusy(false);
+    if (result.state === "complete") {
+      renderDemo(result);
+      demoStatus(`Đã phân tích xong ${job.name}.`);
+    } else {
+      demoStatus(result.message, "failed");
+    }
+  } catch (error) {
+    if (error.status) {
+      sessionStorage.removeItem(jobStorageKey);
+      setDemoBusy(false);
+      demoStatus(error.message, "failed");
+      return;
+    }
+    demoStatus("Mất kết nối khi kiểm tra kết quả. Đang thử lại…", "failed");
+    setTimeout(() => pollDemo(job), 2500);
+  }
+}
+
+function initDemo() {
+  $("demo").hidden = false;
+  $("demo-nav").setAttribute("aria-current", "page");
+  getJSON("/demo/settings").then(settings => {
+    $("demo-telegram").disabled = !settings.telegram_ready;
+    $("demo-telegram-note").textContent = settings.telegram_ready
+      ? "Khi gửi Telegram, dùng cấu hình v4. Phân tích tại web không gửi dùng v5."
+      : "Chưa cấu hình bot. Web vẫn phân tích bằng cấu hình v5.";
+  }).catch(error => { $("demo-telegram-note").textContent = error.message; });
+  $("demo-file").addEventListener("change", () => {
+    const file = $("demo-file").files[0];
+    if (originalBlob) URL.revokeObjectURL(originalBlob);
+    originalBlob = file ? URL.createObjectURL(file) : null;
+    originalUrl = undefined;
+    previewRequested = false;
+    $("original-download").hidden = true;
+    clearResult();
+    showOriginal(originalBlob);
+    demoStatus(file ? `${file.name} · Sẵn sàng phân tích.` : "Chọn một video để bắt đầu.");
+  });
+  originalPlayer.addEventListener("error", showCompatibleOriginal);
+  $("demo-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const file = $("demo-file").files[0];
+    if (!file || $("demo-submit").disabled) return;
+    if (file.size > 128 * 1024 * 1024) {
+      demoStatus("Video vượt dung lượng tối đa 128 MB.", "failed");
+      return;
+    }
+    setDemoBusy(true);
+    demoStatus(`Đang tải lên ${file.name}…`);
+    try {
+      const submitted = await getJSON("/demo/jobs?" + qs({
+        ext: file.name.split(".").pop().toLowerCase(), telegram: $("demo-telegram").checked,
+      }), { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+      const job = { status_url: submitted.status_url, name: file.name };
+      sessionStorage.setItem(jobStorageKey, JSON.stringify(job));
+      clearResult();
+      pollDemo(job);
+    } catch (error) {
+      demoStatus(error.message, "failed");
+      setDemoBusy(false);
+    }
+  });
+  demoPlayer.addEventListener("error", () => {
+    demoStatus("Không phát được video kết quả trong trình duyệt này.", "failed");
+  });
+  const saved = sessionStorage.getItem(jobStorageKey);
+  if (saved) pollDemo(JSON.parse(saved));
+}
+
+async function initHistory() {
+  $("history").hidden = false;
+  $("conn").hidden = false;
+  $("history-nav").setAttribute("aria-current", "page");
   try { await refreshStats(); await loadEvents(); } catch (e) { $("msg").textContent = String(e); }
   loadVideos();
   connectWS();
-})();
+}
+
+if (location.pathname === "/demo") initDemo();
+else initHistory();
 </script>
 </body>
 </html>

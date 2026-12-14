@@ -1,6 +1,6 @@
 # Nhóm 9 — Giám sát an toàn công trường
 
-YOLOv8m M1 (6 lớp) + ByteTrack + RuleEngine + SQLite + Telegram + FastAPI.
+YOLOv8m M1 (6 lớp) + TrackTrack với M3 ReID + RuleEngine + SQLite + Telegram + FastAPI.
 
 ## Cài đặt
 ```bash
@@ -64,12 +64,16 @@ Windows cmd: viết trên 1 dòng (hoặc xuống dòng bằng `^`, không dùng
 | `--device` | rỗng | rỗng = GPU nếu có, `cpu`, `0`... |
 | `--out-dir` | `logs` | nơi ghi `events.db` + `evidence/` |
 | `--reset-db` | tắt | xoá DB **và** ảnh evidence cũ trước khi chạy |
-| `--telegram-token/--telegram-chat` | rỗng | rỗng = in `[TELEGRAM MOCK]` |
+| `--telegram-token/--telegram-chat` | rỗng | Ưu tiên cấu hình cặp biến môi trường `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`. Thiếu cả hai thì chỉ in `[TELEGRAM MOCK]`. |
 | `--m2` | `off` | nhánh té ngã: `off` (hành vi cũ) / `mock` / `heuristic` / `tcn` (xem mục 5.1) |
 | `--m2-weights`, `--pose-model`, `--m2-every` | rỗng, `yolov8m-pose.pt`, `0` | cho `--m2 tcn`: `best_tcn_m2.pt`, model pose, chạy pose mỗi K frame (0 = lấy `m2.every` trong YAML) |
+| `--m3` | `reid` | TrackTrack + ReID khi chạy với M1 thật; `off` dùng tracker Kalman + IoU cũ |
+| `--m3-weights` | `yolo26n-reid.onnx` | Model ReID ONNX. Tự tải model mặc định lần đầu; dùng đường dẫn file cục bộ khi chạy offline. |
 | `--save-video` | rỗng | ghi video overlay (bbox, ID, trạng thái PPE và cảnh báo khác) ra `.mp4` để dashboard phát lại |
 
 Log cuối in `FPS`, `new_events` và thời gian `decode+resize` / `inference` (ms/frame) để biết nút thắt.
+
+Telegram: tạo bot với [@BotFather](https://t.me/BotFather), bấm **Start** trong chat riêng với bot hoặc thêm bot vào nhóm nhận cảnh báo. Đặt token và ID chat trong môi trường của tiến trình rồi chạy video thật. Khi có sự kiện, bot gửi tin nhắn và ảnh minh chứng; `--mock` và `--m2 mock` không gửi Telegram thật.
 
 Ảnh evidence `logs/evidence/<loại>_<track_id>_<frame>.jpg`: box đỏ dày = người vi phạm, box mỏng + nhãn = mọi detection M1. Cùng ID nhiều vi phạm trong cùng frame được gộp, ví dụ `no_helmet-no_vest_4_000120.jpg`.
 
@@ -81,10 +85,12 @@ python src/pipeline/stream.py --mock --m2 mock                 # kiểm tra lu�
 python src/pipeline/stream.py --source V.mp4 --detector best.pt --m2 heuristic
 python src/pipeline/stream.py --source V.mp4 --detector best.pt --m2 tcn --m2-weights models/m2/best_tcn_m2.pt --m2-every 2
 ```
-Luồng: detection M1 -> `engine.track` (tracker chạy đúng 1 lần/frame) -> pose mỗi K frame -> ghép pose với track theo IoU -> `PoseBuffer` 30 frame -> bộ phân loại -> `fall_probs` -> `engine.step(tracks=...)`. Cấu hình ở khối `m2:` của YAML.
+Luồng: detection M1 -> `engine.track` (TrackTrack + M3 chạy đúng 1 lần/frame) -> pose mỗi K frame -> ghép pose với track theo IoU -> `PoseBuffer` 30 frame -> bộ phân loại -> `fall_probs` -> `engine.step(tracks=...)`. Cấu hình M2 ở khối `m2:` của YAML.
 - `mock`: xác suất cố định (`m2.mock_prob`), chỉ để kiểm tra luồng. `heuristic`: w/h bbox trung bình 5 frame cuối > `heuristic_wh`, không cần pose/torch (baseline, dễ báo nhầm khi ngồi xổm/bị che). `tcn`: TCN của Năng, cần `best_tcn_m2.pt` + `scaler.npz` cùng thư mục (và `m2_config.yaml` tuỳ chọn); torch chỉ được nạp lúc đó.
 - Đặc trưng 37 chiều theo `m2_features.py` của Năng (`src/models/fall_features.py`). CHƯA có file mẫu + output kỳ vọng từ Năng để so khớp số. Trạng thái TCN đầu-cuối: đã nạp được weights của Năng (`best_tcn_m2.pt` + `scaler.npz`) và chạy qua pipeline, nhưng CHƯA kiểm trên Kaggle và CHƯA kiểm trên video công trường. Mô hình train trên UR Fall/Le2i (trong nhà): camera công trường xa/cao có thể làm recall thấp.
 - Frame không chạy pose (khi `--m2-every` > 1) dùng lại pose gần nhất.
+- Khi chạy TCN với `--m2-every 1`, `m2.pose_person_conf` cho phép YOLO-pose trên ảnh gốc bổ sung người mà M1 bỏ sót. Bbox bổ sung ghi `source: pose`; các lớp PPE và máy vẫn đến từ M1. Đặt ngưỡng `0` để tắt khi đối chứng.
+- Khi `m2.fall_motion_drop` khác `0`, điểm TCN cao chỉ kích hoạt bộ đếm cảnh báo nếu cửa sổ pose có người hạ xuống kèm bbox thấp đi hoặc thân nghiêng ngang. Giá trị là tỉ lệ chiều cao bbox trước khi hạ xuống; ngưỡng xác nhận liên tiếp vẫn là `temporal.fall_frames`. Giữ `0` khi cần đối chứng với bản chỉ dùng điểm TCN.
 
 ### 5.2 Đo FPS
 ```bash
@@ -106,6 +112,19 @@ uvicorn src.api.app:app --port 8000
 - DB dùng WAL (pipeline ghi, API đọc cùng lúc); `--reset-db` xoá cả `-wal`/`-shm`. Không có xác thực (ngoài phạm vi).
 
 Nếu pipeline chạy với `--out-dir` khác `logs`, đặt biến môi trường `SAFETY_LOG_DIR` cùng đường dẫn trước khi chạy uvicorn.
+
+### Web demo: tải video và xem kết quả
+
+Mở [http://127.0.0.1:8000/demo](http://127.0.0.1:8000/demo) sau khi chạy uvicorn ở trên.
+Chọn video MP4/MOV/M4V/WebM/AVI (tối đa 128 MB) để xem bản gốc, rồi bấm **Phân tích video**. Web hiển thị số khung hình đã xử lý; khi xong, hai video xuất hiện cạnh nhau. Chọn mốc cảnh báo để tua cả hai video hoặc mở ảnh minh chứng.
+Chạy một tiến trình uvicorn trên localhost; mỗi lần xử lý một video. Video gốc và kết quả từng lượt nằm riêng trong `logs/demo/` (hoặc dưới `SAFETY_LOG_DIR`).
+
+Trọng số mặc định: M1 tại `results_m1/runs/detect/train-2/weights/best.pt`; M2 tại `weights/m2/best_tcn_m2.pt` cùng `scaler.npz` và `m2_config.yaml` từ [gói M2](https://github.com/nguyenvudung365-commits/SafetyMonitoring/releases/tag/m2-tcn-2026-12-12); `yolov8m-pose.pt` và `yolo26n-reid.onnx` ở gốc repo.
+Có thể đổi đường dẫn bằng `SAFETY_M1_WEIGHTS`, `SAFETY_M2_WEIGHTS`, `SAFETY_POSE_WEIGHTS`, `SAFETY_M3_WEIGHTS`.
+Nếu thiếu bộ mã hóa H.264, cài `python -m pip install imageio-ffmpeg==0.6.0`.
+
+Phân tích tại web mặc định dùng cấu hình v5 dành cho demo. Để gửi tin và ảnh thật, đặt `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` trong môi trường chạy uvicorn, rồi bật ô **Gửi tin nhắn và ảnh qua Telegram** trước khi phân tích.
+Lượt gửi Telegram giữ bộ lọc chuyển động tắt như mặc định để giảm nguy cơ bỏ sót ở góc camera cao.
 
 ## 7. Tầng luật (`configs/safety.yaml`)
 - **PPE:** mũ xét trong 1/3 trên bbox người, áo xét vùng thân (1/6 → 2/3 chiều cao). Mỗi detection đạt `ppe_conf` (0.50) chỉ gán cho một người: ưu tiên vùng chứa nhiều bbox PPE nhất, rồi xét khoảng cách chuẩn hóa tới tâm vùng. Nếu hai người không phân biệt được thì bỏ qua detection đó. Sau khi ghép, mỗi cặp helmet/no_helmet và vest/no_vest lấy detection conf cao nhất (hòa thì ưu tiên lớp tuân thủ).
@@ -133,8 +152,8 @@ Xem [reports/huong_dan_kaggle.md](reports/huong_dan_kaggle.md): upload `best.pt`
 - M1: train xong, chạy được trong pipeline. Validation: P 0.9051 / R 0.8053 / mAP50 0.8668 / mAP50-95 0.6325.
 - M2 (té ngã): đã nối vào pipeline (`--m2`), chạy được bằng mock/heuristic; TCN của Năng (`best_tcn_m2.pt`) đã nạp được weights qua adapter, chưa kiểm trên Kaggle/video công trường, chưa có số P/R cho fall.
 - Với `--m1-preprocess letterbox`, M1 nhận khung hình gốc và chuẩn hóa bbox theo chiều rộng/cao gốc. Pose M2 và ảnh/video overlay vẫn dùng khung vuông như trước. Chưa chọn làm mặc định vì chưa có nhãn video để so báo sai/bỏ sót.
-- Tracker `src/tracking/bytetrack.py` dùng Kalman và ghép IoU toàn cục: ưu tiên giữ nhiều ID hợp lệ nhất, sau đó mới tối đa tổng IoU. Đây không phải ByteTrack gốc và không nhận diện lại theo ngoại hình; che khuất lâu hoặc bbox trùng vẫn có thể làm đổi ID.
-- Trước khi tracking, lọc bbox `person` có IoU từ 0,60 và một bbox nằm trong bbox kia ít nhất 90%; giữ detection có confidence cao hơn. Hai người chồng gần như hoàn toàn vẫn có thể bị gộp nhầm.
+- `stream.py` dùng TrackTrack với M3 ReID để ghép bbox người theo chuyển động và ngoại hình trong cùng video. TrackTrack hạn chế tạo ID mới nếu bbox chồng với một track đang bám. M3 chạy qua ONNX Runtime CPU, cắt ảnh từ frame gốc và trả bbox M1 cho luật và M2. `--mock`, `tools/sweep_rules.py` và `tools/bench_fps.py` vẫn dùng tracker Kalman + IoU cũ.
+- Trước khi tracking, lọc bbox `person` có IoU từ 0,60 và một bbox nằm trong bbox kia ít nhất 90%. M3 còn ưu tiên khung thấy được nhiều cơ thể hơn khi hai khung gần như cùng bề ngang, cùng mép trên và khung nhỏ nằm trong khung lớn. Hai người chồng gần như hoàn toàn vẫn có thể bị gộp nhầm.
 - Luật `machinery` đã thêm loại trừ cabin (bbox người nằm >= `cabin_overlap` trong bbox máy thì bỏ qua), CHƯA đo lại trên clip thật; người đứng trước máy lớn có thể bị bỏ sót.
 - Khoá cũ `machinery_distance` trong config bị bỏ qua; dùng `machinery_k` (và `cabin_overlap`).
 - Luật `no_helmet`/`machinery` mới chạy ra sự kiện, chưa kiểm chứng đúng ngữ cảnh (clip máy xúc chỉ có người ngồi trong cabin). Clip 1:36 trên laptop: 14 → 11 sự kiện sau khi thêm lọc vùng cấm + gộp sự kiện (xem tay, 1 clip).

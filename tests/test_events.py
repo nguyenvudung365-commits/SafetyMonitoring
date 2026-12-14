@@ -70,6 +70,67 @@ def test_telegram_mock(capsys):
     assert "no_helmet" in out
 
 
+def test_telegram_live_reports_http_error_without_token(monkeypatch, capsys):
+    import requests
+    import alerts.telegram as tgmod
+
+    def bad_post(*a, **k):
+        r = requests.Response()
+        r.status_code = 401
+        r.url = "https://api.telegram.org/botSECRET/sendMessage"
+        return r
+
+    monkeypatch.setattr(tgmod.requests, "post", bad_post)
+    tg = TelegramAlerter(token="SECRET", chat_id="1", mock=False)
+    assert tg.send("x") is True
+    tg._pool.shutdown(wait=True)
+    out = capsys.readouterr().out
+    assert "[TELEGRAM FAIL] HTTPError" in out and "SECRET" not in out
+
+
+def test_stream_rejects_incomplete_telegram_pair_before_opening_video(tmp_path, monkeypatch):
+    import pytest
+    from pipeline import stream
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    out = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", ["stream.py", "--detector", "best.pt", "--m3", "off", "--out-dir", str(out)])
+
+    with pytest.raises(SystemExit) as exc:
+        stream.main()
+
+    assert exc.value.code == 2
+    assert not out.exists()
+
+
+def test_stream_telegram_uses_environment_only_for_real_processing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from pipeline import stream
+
+    created = []
+
+    def alerter(**kwargs):
+        created.append(kwargs)
+        return SimpleNamespace(send=lambda *_: None)
+
+    monkeypatch.setattr(stream, "TelegramAlerter", alerter)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-123")
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda _: object()))
+    monkeypatch.setattr(stream.cv2, "VideoCapture", lambda _: SimpleNamespace(isOpened=lambda: False))
+    argv = ["stream.py", "--detector", "best.pt", "--m3", "off", "--device", "cpu",
+            "--out-dir", str(tmp_path), "--config", str(Path(__file__).resolve().parents[1] / "configs/safety.yaml")]
+
+    monkeypatch.setattr(sys, "argv", argv)
+    stream.main()
+    assert created[-1] == {"token": "test-token", "chat_id": "-123", "mock": False}
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--mock"])
+    stream.main()
+    assert created[-1] == {"token": "", "chat_id": "", "mock": True}
+
+
 # ---- tuần 8-10: stats, since/until, after_id, WAL, --reset-db
 def _db_with_types(tmp_path):
     db = EventDB(str(tmp_path / "e.db"))

@@ -74,6 +74,13 @@ class ByteTracker:
         self.next_id = 1
         self.tracks = {}  # id -> {kf, bbox, lost}
 
+    @property
+    def alive_ids(self):
+        return self.tracks.keys()
+
+    def update_people(self, people, frame=None):
+        return self.update([person["bbox"] for person in people])
+
     def update(self, detections):
         """detections: list of [x1,y1,x2,y2] (chuẩn hoá 0-1).
         Returns list of dict {track_id, bbox}.
