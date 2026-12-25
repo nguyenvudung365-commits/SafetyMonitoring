@@ -195,6 +195,46 @@ def original_file(folder: Path):
                  if file.suffix[1:] in VIDEO_TYPES and file.is_file()), None)
 
 
+@router.get("/jobs")
+def list_completed_jobs():
+    try:
+        folders = list(DEMO_DIR.iterdir())
+    except FileNotFoundError:
+        return {"jobs": []}
+    jobs = []
+    for folder in folders:
+        if not re.fullmatch(r"[0-9a-f]{32}", folder.name) or not (folder / "overlay.mp4").is_file():
+            continue
+        path = folder / "status.json"
+        try:
+            status = json.loads(path.read_text(encoding="utf-8"))
+            completed_at = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if isinstance(status, dict) and status.get("state") == "complete":
+            jobs.append({"job_id": str(UUID(folder.name)), "completed_at": completed_at})
+    jobs.sort(key=lambda job: (job["completed_at"], job["job_id"]), reverse=True)
+    return {"jobs": jobs}
+
+
+@router.get("/samples")
+def list_demo_samples():
+    try:
+        catalog = json.loads((DEMO_DIR / "samples.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"samples": []}
+    samples = []
+    for entry in catalog:
+        job_id = UUID(entry["job_id"])
+        folder = DEMO_DIR / job_id.hex
+        status = folder / "status.json"
+        if (original_file(folder) and (folder / "overlay.mp4").is_file() and status.is_file()
+                and json.loads(status.read_text(encoding="utf-8"))["state"] == "complete"):
+            samples.append({"name": entry["name"], "description": entry["description"],
+                            "status_url": f"/demo/jobs/{job_id}"})
+    return {"samples": samples}
+
+
 def job_progress(folder: Path):
     try:
         with (folder / "pipeline.log").open("rb") as log:

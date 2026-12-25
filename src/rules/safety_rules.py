@@ -50,6 +50,8 @@ def overlap_ratio(inner, outer):
 
 
 def machinery_violation(person_bbox, machinery_bboxes, k=0.5, cabin_overlap=0.8):
+    # Luật máy móc: đo từ chân người tới cạnh bbox máy, rồi so với k * chiều cao người.
+    # Nếu người nằm trong cabin (>= cabin_overlap) và chân chưa vượt đáy máy thì bỏ qua.
     """Chân người cách CẠNH bbox máy gần nhất < k * chiều cao người (ngưỡng tỉ lệ phối cảnh:
     người xa, h nhỏ -> ngưỡng nhỏ). Máy mà bbox người nằm >= cabin_overlap bên trong
     (người ngồi trong cabin) bị bỏ qua, với điều kiện chân người còn nằm trong bbox máy
@@ -66,6 +68,7 @@ def machinery_violation(person_bbox, machinery_bboxes, k=0.5, cabin_overlap=0.8)
 
 
 def zone_violation(person_bbox, polygons):
+    # Chỉ dùng điểm chân để xác định vị trí đứng, không dùng tâm bbox người.
     """True nếu chân người nằm trong bất kỳ polygon vùng cấm."""
     foot = foot_point(person_bbox)
     return any(point_in_polygon(foot, poly) for poly in polygons)
@@ -123,6 +126,8 @@ def ppe_flags(person_bbox, detections, conf_th=0.50):
 
     Không phụ thuộc thứ tự detection: với mỗi cặp (helmet/no_helmet), (vest/no_vest) lấy detection
     conf cao nhất gắn với người; hoà conf thì ưu tiên lớp tuân thủ (helmet/vest) để tránh báo nhầm."""
+    # PPE: gắn mũ vào 1/3 trên, áo vào vùng thân; chọn conf cao nhất trong từng cặp.
+    # Khi hoà conf, ưu tiên lớp tuân thủ để giảm báo nhầm.
     best = {}  # cặp -> (conf, is_violation)
     for d in detections:
         conf = d.get("conf", 1.0)
@@ -149,6 +154,7 @@ class SafetyState:
         self.cooldown_frames = int(cooldown_sec*fps)
         self.last_alert = {}  # (id, type) -> frame_idx
     def should_alert(self, track_id, vtype, frame_idx):
+        # Cooldown tính theo FPS thật: cùng ID và loại vi phạm không báo dồn dập.
         key=(track_id,vtype)
         last=self.last_alert.get(key, -10**9)
         if frame_idx - last >= self.cooldown_frames:
@@ -156,5 +162,6 @@ class SafetyState:
             return True
         return False
     def confirm(self, history, N):
+        # Chỉ xác nhận khi tín hiệu thô đúng liên tiếp N frame, lọc nhấp nháy của detector.
         """history: list[bool] tín hiệu thô N frame gần nhất."""
         return len(history)>=N and all(history[-N:])

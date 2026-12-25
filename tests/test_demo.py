@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import closing
 from pathlib import Path
 from uuid import UUID
@@ -71,6 +72,8 @@ def test_demo_runs_selected_profile_and_serves_isolated_results(client, monkeypa
     assert result["frames"] == 65 and result["event_count"] == 1
     assert result["processing_seconds"] >= 0
     assert result.get("telegram_failures") == (1 if telegram else None)
+    saved = client.get("/demo/jobs").json()["jobs"]
+    assert [entry["job_id"] for entry in saved] == [status_url.rsplit("/", 1)[-1]]
     assert client.get(result["video_url"]).content == b"video"
     original = client.get(result["original_url"], headers={"Range": "bytes=0-3"})
     assert original.status_code == 206 and original.content == UPLOAD[:4]
@@ -93,3 +96,51 @@ def test_demo_rejects_invalid_upload_and_releases_slot(client, monkeypatch):
     assert client.post("/demo/jobs?ext=mp4", content=UPLOAD + b"0", headers=HEADERS).status_code == 413
     assert not demo.job_slot.locked()
     assert list(demo.DEMO_DIR.iterdir()) == []
+
+
+def test_sample_catalog_only_lists_completed_jobs_with_both_videos(client):
+    ready_id = UUID(int=1)
+    missing_id = UUID(int=2)
+    folder = demo.DEMO_DIR / ready_id.hex
+    folder.mkdir(parents=True)
+    catalog = [
+        {"job_id": str(ready_id), "name": "Test 2", "description": "Fall and PPE"},
+        {"job_id": str(missing_id), "name": "Unavailable", "description": "Missing files"},
+    ]
+    assert client.get("/demo/samples").json() == {"samples": []}
+    (demo.DEMO_DIR / "samples.json").write_text(json.dumps(catalog), encoding="utf-8")
+    (folder / "status.json").write_text('{"state": "complete"}', encoding="utf-8")
+    (folder / "overlay.mp4").touch()
+    assert client.get("/demo/samples").json() == {"samples": []}
+    (folder / "input.mp4").touch()
+    assert client.get("/demo/samples").json() == {
+        "samples": [{"name": "Test 2", "description": "Fall and PPE", "status_url": f"/demo/jobs/{ready_id}"}]
+    }
+
+
+def test_history_lists_existing_playable_jobs_newest_first(client):
+    assert client.get("/demo/jobs").json() == {"jobs": []}
+    for folder_name, status, has_video, finished in [
+        (UUID(int=1).hex, '{"state":"complete"}', True, 100),
+        (UUID(int=2).hex, '{"state":"complete"}', True, 200),
+        (UUID(int=3).hex, '{"state":"complete"}', False, 300),
+        (UUID(int=4).hex, '{"state":"failed"}', True, 400),
+        (UUID(int=5).hex, '{', True, 500),
+        (UUID(int=6).hex, None, True, 600),
+        ("other", '{"state":"complete"}', True, 700),
+    ]:
+        folder = demo.DEMO_DIR / folder_name
+        folder.mkdir(parents=True)
+        if has_video:
+            (folder / "overlay.mp4").write_bytes(b"video")
+        if status is not None:
+            path = folder / "status.json"
+            path.write_text(status, encoding="utf-8")
+            os.utime(path, (finished, finished))
+
+    jobs = client.get("/demo/jobs").json()["jobs"]
+    assert [(entry["job_id"], entry["completed_at"]) for entry in jobs] == [
+        (str(UUID(int=2)), 200), (str(UUID(int=1)), 100),
+    ]
+    assert client.get(f"/demo/jobs/{jobs[0]['job_id']}/video").content == b"video"
+    assert client.get("/demo/jobs", headers={"Origin": "http://other.test"}).status_code == 403

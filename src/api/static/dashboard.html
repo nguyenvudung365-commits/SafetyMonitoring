@@ -35,17 +35,24 @@
   .demo-intro h2 { margin: 10px 0; font-size: clamp(28px, 5vw, 50px); line-height: 1.08; }
   .demo-intro p:last-child { margin: 0; color: #dce5ed; line-height: 1.6; }
   .demo-grid, #demo-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-  .demo-grid, #demo-upload { margin: 16px 0; }
+  .demo-grid, #demo-upload, #demo-samples { margin: 16px 0; }
   #demo .card { padding: clamp(16px, 3vw, 24px); border: 1px solid #dce2e8; border-radius: 12px; }
   #demo h3 { margin: 0 0 14px; font-size: 19px; }
+  #demo-sample-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
+  .demo-sample { padding: 10px 12px; text-align: left; color: #142332; background: #eef3f7; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; cursor: pointer; }
+  .demo-sample span { display: block; margin-top: 4px; font-size: 13px; }
+  .demo-sample[aria-pressed="true"] { background: #fff4dc; border-color: #865200; }
+  .demo-sample:disabled { cursor: default; }
   .demo-step { color: #865200; font-family: Consolas, monospace; margin-right: 8px; }
   .demo-file { display: block; box-sizing: border-box; width: 100%; min-width: 0; margin: 8px 0; padding: 12px; border: 1px dashed #94a3b8; border-radius: 6px; }
   .demo-muted { color: #475569; font-size: 14px; line-height: 1.5; margin: 8px 0 14px; overflow-wrap: anywhere; }
   .demo-telegram { display: flex; gap: 8px; align-items: center; }
-  .demo-submit, .demo-jump { border: 1px solid transparent; font: inherit; font-weight: 600; border-radius: 6px; padding: 9px 12px; cursor: pointer; }
+  .demo-submit, .demo-jump, .demo-camera { border: 1px solid transparent; font: inherit; font-weight: 600; border-radius: 6px; padding: 9px 12px; cursor: pointer; }
   .demo-submit { width: 100%; background: #edba54; color: #142332; }
-  .demo-submit:disabled { background: #e2e8f0; color: #475569; cursor: wait; }
+  .demo-submit:disabled, .demo-camera:disabled { background: #e2e8f0; color: #475569; cursor: default; }
   .demo-jump { background: #e8eef5; color: #142332; min-height: 36px; }
+  .demo-camera { background: #e8eef5; color: #142332; }
+  .demo-camera[data-recording] { background: #991b1b; color: #fff; }
   #demo :focus-visible, header a:focus-visible { outline: 3px solid #2570bc; outline-offset: 3px; }
   #demo-status { margin: 12px 0 0; font-size: 14px; line-height: 1.5; color: #334155; }
   #demo-status[data-state="failed"] { color: #991b1b; }
@@ -80,13 +87,20 @@
     <h2 id="demo-title">Phân tích an toàn từ video</h2>
     <p>Kiểm tra mũ và áo phản quang, phát hiện té ngã và theo dõi ID người qua từng khung hình.</p>
   </section>
+  <section class="card" id="demo-samples" aria-labelledby="samples-title" hidden>
+    <h3 id="samples-title">Video mẫu có sẵn</h3>
+    <p class="demo-muted">Đã phân tích trước. Chọn một clip để xem ngay video gốc, kết quả và ảnh minh chứng.</p>
+    <div id="demo-sample-list"></div>
+  </section>
   <section class="card" id="demo-upload" aria-labelledby="upload-title">
-    <h3 id="upload-title"><span class="demo-step" aria-hidden="true">01</span>Tải video lên</h3>
+    <h3 id="upload-title"><span class="demo-step" aria-hidden="true">01</span>Chọn hoặc quay video</h3>
     <form id="demo-form">
       <div>
         <label for="demo-file">Video cần phân tích</label>
-        <input class="demo-file" id="demo-file" type="file" accept=".mp4,.mov,.m4v,.webm,.avi" aria-describedby="demo-formats" required>
+        <input class="demo-file" id="demo-file" type="file" accept=".mp4,.mov,.m4v,.webm,.avi" aria-describedby="demo-formats">
         <p class="demo-muted" id="demo-formats">MP4, MOV, M4V, WebM, AVI · tối đa 128 MB</p>
+        <button class="demo-camera" id="demo-camera" type="button" aria-describedby="camera-note">Quay bằng webcam</button>
+        <p class="demo-muted" id="camera-note">Quay tối đa 60 giây, không thu âm. Dừng quay rồi bấm Phân tích video.</p>
       </div>
       <div>
         <label class="demo-telegram"><input id="demo-telegram" type="checkbox" aria-describedby="demo-telegram-note" disabled> Gửi tin nhắn và ảnh qua Telegram</label>
@@ -99,9 +113,12 @@
   <div class="demo-grid">
     <section class="card" aria-labelledby="original-title">
       <h3 id="original-title"><span class="demo-step" aria-hidden="true">02</span>Video gốc</h3>
-      <p class="demo-empty" id="original-empty">Chọn một tệp để xem video gốc.</p>
-      <video id="original-player" aria-label="Video gốc" controls playsinline preload="metadata" hidden></video>
-      <a id="original-download" download hidden>Tải video gốc</a>
+      <div id="original-playback">
+        <p class="demo-empty" id="original-empty">Chọn một tệp hoặc quay bằng webcam để xem video gốc.</p>
+        <video id="original-player" aria-label="Video gốc" controls playsinline preload="metadata" hidden></video>
+        <a id="original-download" download hidden>Tải video gốc</a>
+      </div>
+      <video id="camera-preview" aria-label="Hình ảnh webcam đang quay" autoplay muted playsinline hidden></video>
     </section>
     <section class="card" aria-labelledby="playback-title">
       <h3 id="playback-title"><span class="demo-step" aria-hidden="true">03</span>Video đã phân tích</h3>
@@ -135,10 +152,11 @@
     <div id="msg"></div>
   </section>
   <aside class="card">
-    <h3 style="margin:0 0 6px">Video phát lại (có overlay)</h3>
-    <select id="vSel" style="width:100%;margin-bottom:6px"></select>
+    <h3 id="history-video-title" style="margin:0 0 6px">Video phát lại (có overlay)</h3>
+    <select id="vSel" aria-labelledby="history-video-title" style="width:100%;margin-bottom:6px"></select>
     <video id="player" controls preload="metadata"></video>
-    <div id="vMsg" style="font-size:12px;color:#6b7280;margin-top:4px">Chọn một event để tua tới thời điểm vi phạm. Video do <code>stream.py --save-video</code> ghi vào <code>&lt;out-dir&gt;/videos/</code>.</div>
+    <a id="history-demo-detail" hidden>Xem video gốc và cảnh báo của lượt này</a>
+    <div id="vMsg" role="status" style="font-size:12px;color:#6b7280;margin-top:4px"></div>
   </aside>
 </main>
 <script>
@@ -189,17 +207,23 @@ function rowFor(e, isNew) {
 function seekTo(e) {
   if (e.video_time_sec == null) { $("vMsg").textContent = "Event này không có thời điểm video."; return; }
   const stem = e.source ? e.source.split(/[\\/]/).pop().replace(/\.[^.]+$/, "") : "";
-  const opts = [...$("vSel").options].map(o => o.value);
-  const hit = opts.find(v => stem && v.includes(stem));
-  if (!$("vSel").value) { $("vMsg").textContent = "Chưa có video overlay trong <out-dir>/videos/."; return; }
+  const hit = [...$("vSel").options].find(o => stem && o.dataset.source?.includes(stem))?.value;
   if (!hit) { $("vMsg").textContent = "Không tìm thấy video overlay cùng nguồn với event này."; return; }
   if ($("vSel").value !== hit) { $("vSel").value = hit; loadVideo(e.video_time_sec); }
   else { $("player").currentTime = Math.max(0, e.video_time_sec - 1); $("player").play().catch(() => {}); }
 }
 function loadVideo(t) {
   const p = $("player");
-  if (!$("vSel").value) { p.removeAttribute("src"); return; }
-  p.src = "/videos/" + encodeURIComponent($("vSel").value);
+  const option = $("vSel").selectedOptions[0];
+  const details = $("history-demo-detail");
+  const job = option?.dataset.job;
+  details.hidden = !job;
+  if (job) details.href = "/demo?" + qs({job});
+  if (!option?.value) { p.removeAttribute("src"); p.load(); return; }
+  $("vMsg").textContent = job
+    ? "Cảnh báo của video tải lên nằm trong chi tiết lượt phân tích."
+    : "Chọn một sự kiện trong bảng để tua đến thời điểm vi phạm.";
+  p.src = option.value;
   if (t != null) p.addEventListener("loadedmetadata", () => { p.currentTime = Math.max(0, t - 1); p.play().catch(() => {}); }, { once: true });
 }
 
@@ -266,14 +290,35 @@ function connectWS() {
 }
 
 async function loadVideos() {
-  try {
-    const d = await getJSON("/videos");
-    const sel = $("vSel"); sel.replaceChildren();
-    if (!d.videos.length) sel.appendChild(new Option("(chưa có video overlay)", ""));
-    d.videos.forEach(v => sel.appendChild(new Option(v.name, v.name)));
-    sel.onchange = () => loadVideo(null);
-    if (d.videos.length) loadVideo(null);
-  } catch (_) {}
+  const [pipeline, demo] = await Promise.allSettled([
+    getJSON("/videos"), getJSON("/demo/jobs", {cache: "no-store"}),
+  ]);
+  const sel = $("vSel");
+  sel.replaceChildren();
+  const pipelineGroup = document.createElement("optgroup");
+  pipelineGroup.label = "Video từ pipeline";
+  for (const video of pipeline.value?.videos ?? []) {
+    const option = new Option(video.name, "/videos/" + encodeURIComponent(video.name));
+    option.dataset.source = video.name;
+    pipelineGroup.append(option);
+  }
+  if (pipelineGroup.children.length) sel.append(pipelineGroup);
+
+  const savedGroup = document.createElement("optgroup");
+  savedGroup.label = "Video đã phân tích trên web";
+  for (const {job_id, completed_at} of demo.value?.jobs ?? []) {
+    const date = new Date(completed_at * 1000).toLocaleString("vi-VN");
+    const option = new Option(`${date} · ${job_id.slice(0, 8)}`, `/demo/jobs/${job_id}/video`);
+    option.dataset.job = job_id;
+    savedGroup.append(option);
+  }
+  if (savedGroup.children.length) sel.append(savedGroup);
+  if (!sel.options.length) sel.append(new Option("(chưa có video overlay)", ""));
+  sel.onchange = () => loadVideo(null);
+  loadVideo(null);
+  if (pipeline.status === "rejected" || (demo.status === "rejected" && demo.reason.status !== 403)) {
+    $("vMsg").textContent = "Không tải được đầy đủ danh sách video. Hãy tải lại trang.";
+  }
 }
 
 async function applyFilters() { await Promise.all([loadEvents(), refreshStats()]); }
@@ -286,8 +331,15 @@ const eventNames = {
 };
 const demoPlayer = $("demo-player");
 const originalPlayer = $("original-player");
+const cameraPreview = $("camera-preview");
+const cameraButton = $("demo-camera");
+const cameraMime = typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia
+  ? undefined : ["video/mp4;codecs=avc1.42001f", "video/webm;codecs=vp8", "video/mp4", "video/webm"]
+    .find(type => MediaRecorder.isTypeSupported(type));
 const jobStorageKey = "safety-demo-job";
+const recordingLimitMs = 60_000;
 let originalBlob, originalUrl, previewRequested = false;
+let demoFile, cameraRecorder;
 
 function demoStatus(text, state = "") {
   const status = $("demo-status");
@@ -298,6 +350,8 @@ function demoStatus(text, state = "") {
 function setDemoBusy(busy) {
   $("demo-submit").disabled = busy;
   $("demo-file").disabled = busy;
+  cameraButton.disabled = busy || !cameraMime;
+  $("demo-sample-list").querySelectorAll("button").forEach(button => { button.disabled = busy; });
 }
 
 function clearResult() {
@@ -307,7 +361,7 @@ function clearResult() {
   $("demo-empty").hidden = false;
 }
 
-function showOriginal(url, placeholder = "Chọn một tệp để xem video gốc.") {
+function showOriginal(url, placeholder = "Chọn một tệp hoặc quay bằng webcam để xem video gốc.") {
   originalPlayer.hidden = !url;
   $("original-empty").hidden = !!url;
   if (url) {
@@ -316,6 +370,87 @@ function showOriginal(url, placeholder = "Chọn một tệp để xem video g�
     originalPlayer.removeAttribute("src");
     originalPlayer.load();
     $("original-empty").textContent = placeholder;
+  }
+}
+
+function selectDemoFile(file) {
+  demoFile = file;
+  if (originalBlob) URL.revokeObjectURL(originalBlob);
+  originalBlob = file ? URL.createObjectURL(file) : null;
+  originalUrl = undefined;
+  previewRequested = false;
+  $("original-download").hidden = true;
+  $("demo-sample-list").querySelectorAll("button").forEach(button => button.setAttribute("aria-pressed", "false"));
+  clearResult();
+  showOriginal(originalBlob);
+  demoStatus(file ? `${file.name} · Sẵn sàng phân tích.` : "Chọn một video để bắt đầu.");
+}
+
+function stopRecording() {
+  if (cameraRecorder?.state === "recording") {
+    cameraButton.disabled = true;
+    cameraRecorder.stop();
+  }
+}
+
+function closeCamera(stream) {
+  stream?.getTracks().forEach(track => track.stop());
+  cameraRecorder = null;
+  cameraPreview.srcObject = null;
+  cameraPreview.hidden = true;
+  $("original-playback").hidden = false;
+  cameraButton.textContent = "Quay bằng webcam";
+  cameraButton.removeAttribute("data-recording");
+  setDemoBusy(false);
+}
+
+async function recordWithCamera() {
+  if (cameraRecorder) {
+    stopRecording();
+    return;
+  }
+  setDemoBusy(true);
+  demoStatus("Đang mở webcam…");
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } },
+      audio: false,
+    });
+    const recorder = new MediaRecorder(stream, { mimeType: cameraMime, videoBitsPerSecond: 2_000_000 });
+    const chunks = [];
+    let failed = false;
+    let timer;
+    recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
+    recorder.onerror = () => { failed = true; };
+    recorder.onstop = () => {
+      clearTimeout(timer);
+      closeCamera(stream);
+      if (failed || !chunks.length) {
+        demoStatus("Không lưu được đoạn quay. Hãy thử quay lại.", "failed");
+        return;
+      }
+      const type = cameraMime.split(";")[0];
+      $("demo-file").value = "";
+      selectDemoFile(new File(chunks, `webcam-${Date.now()}.${type.split("/")[1]}`, { type }));
+      if (document.activeElement === document.body) $("demo-submit").focus();
+    };
+    recorder.start();
+    cameraRecorder = recorder;
+    timer = setTimeout(stopRecording, recordingLimitMs);
+    clearResult();
+    cameraPreview.srcObject = stream;
+    cameraPreview.hidden = false;
+    $("original-playback").hidden = true;
+    cameraButton.textContent = "Dừng quay";
+    cameraButton.setAttribute("data-recording", "");
+    cameraButton.disabled = false;
+    cameraButton.focus();
+    demoStatus("Đang quay webcam… Bấm Dừng quay khi hoàn tất.");
+  } catch (error) {
+    closeCamera(stream);
+    demoStatus(error.name === "NotAllowedError" ? "Trình duyệt chưa được cấp quyền dùng camera."
+      : "Không mở được webcam. Kiểm tra kết nối hoặc dùng một video có sẵn.", "failed");
   }
 }
 
@@ -425,13 +560,13 @@ async function pollDemo(job) {
     setDemoBusy(false);
     if (result.state === "complete") {
       renderDemo(result);
-      demoStatus(`Đã phân tích xong ${job.name}.`);
+      demoStatus(job.prepared ? `${job.name} · Kết quả đã có sẵn.` : `Đã phân tích xong ${job.name}.`);
     } else {
       demoStatus(result.message, "failed");
     }
   } catch (error) {
     if (error.status) {
-      sessionStorage.removeItem(jobStorageKey);
+      if (!job.prepared) sessionStorage.removeItem(jobStorageKey);
       setDemoBusy(false);
       demoStatus(error.message, "failed");
       return;
@@ -439,6 +574,32 @@ async function pollDemo(job) {
     demoStatus("Mất kết nối khi kiểm tra kết quả. Đang thử lại…", "failed");
     setTimeout(() => pollDemo(job), 2500);
   }
+}
+
+async function loadDemoSamples(hasSavedJob) {
+  const { samples } = await getJSON("/demo/samples");
+  const list = $("demo-sample-list");
+  for (const sample of samples) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "demo-sample";
+    button.disabled = $("demo-submit").disabled;
+    button.setAttribute("aria-pressed", "false");
+    const title = document.createElement("strong");
+    title.textContent = sample.name;
+    const description = document.createElement("span");
+    description.textContent = sample.description;
+    button.append(title, description);
+    button.onclick = () => {
+      $("demo-file").value = "";
+      selectDemoFile(null);
+      button.setAttribute("aria-pressed", "true");
+      pollDemo({ ...sample, prepared: true });
+    };
+    list.append(button);
+  }
+  $("demo-samples").hidden = samples.length === 0;
+  if (!hasSavedJob && !demoFile) list.firstElementChild?.click();
 }
 
 function initDemo() {
@@ -450,22 +611,25 @@ function initDemo() {
       ? "Khi gửi Telegram, dùng cấu hình v4. Phân tích tại web không gửi dùng v5."
       : "Chưa cấu hình bot. Web vẫn phân tích bằng cấu hình v5.";
   }).catch(error => { $("demo-telegram-note").textContent = error.message; });
-  $("demo-file").addEventListener("change", () => {
-    const file = $("demo-file").files[0];
-    if (originalBlob) URL.revokeObjectURL(originalBlob);
-    originalBlob = file ? URL.createObjectURL(file) : null;
-    originalUrl = undefined;
-    previewRequested = false;
-    $("original-download").hidden = true;
-    clearResult();
-    showOriginal(originalBlob);
-    demoStatus(file ? `${file.name} · Sẵn sàng phân tích.` : "Chọn một video để bắt đầu.");
+  if (!cameraMime) {
+    cameraButton.disabled = true;
+    $("camera-note").textContent = "Trình duyệt này không hỗ trợ quay webcam ở địa chỉ hiện tại. Bạn vẫn có thể tải video lên.";
+  }
+  cameraButton.addEventListener("click", recordWithCamera);
+  window.addEventListener("pagehide", () => {
+    cameraPreview.srcObject?.getTracks().forEach(track => track.stop());
   });
+  $("demo-file").addEventListener("change", () => selectDemoFile($("demo-file").files[0]));
   originalPlayer.addEventListener("error", showCompatibleOriginal);
   $("demo-form").addEventListener("submit", async event => {
     event.preventDefault();
-    const file = $("demo-file").files[0];
-    if (!file || $("demo-submit").disabled) return;
+    if ($("demo-submit").disabled) return;
+    const file = demoFile;
+    if (!file) {
+      demoStatus("Chọn một tệp hoặc quay một video trước khi phân tích.", "failed");
+      $("demo-file").focus();
+      return;
+    }
     if (file.size > 128 * 1024 * 1024) {
       demoStatus("Video vượt dung lượng tối đa 128 MB.", "failed");
       return;
@@ -488,8 +652,14 @@ function initDemo() {
   demoPlayer.addEventListener("error", () => {
     demoStatus("Không phát được video kết quả trong trình duyệt này.", "failed");
   });
-  const saved = sessionStorage.getItem(jobStorageKey);
-  if (saved) pollDemo(JSON.parse(saved));
+  const requestedJob = new URLSearchParams(location.search).get("job");
+  const job = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestedJob)
+    ? {status_url: `/demo/jobs/${requestedJob}`, name: "Video đã lưu", prepared: true}
+    : JSON.parse(sessionStorage.getItem(jobStorageKey));
+  if (job) pollDemo(job);
+  loadDemoSamples(!!job).catch(error => {
+    if (!job && !demoFile) demoStatus(`Không tải được video mẫu. ${error.message}`, "failed");
+  });
 }
 
 async function initHistory() {
@@ -501,8 +671,8 @@ async function initHistory() {
   connectWS();
 }
 
-if (location.pathname === "/demo") initDemo();
-else initHistory();
+if (location.pathname === "/dashboard") initHistory();
+else initDemo();
 </script>
 </body>
 </html>

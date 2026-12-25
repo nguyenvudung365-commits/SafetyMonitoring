@@ -475,4 +475,3 @@ def test_rule_engine_keeps_state_of_live_track():
     for i in range(eng.prune_after + 50):
         eng.step(det, i)
     assert len(eng.last_seen) == 1 and eng.history
-
